@@ -4,6 +4,8 @@ Thank you for contributing. This repository is the open-source initiative of the
 
 ---
 
+**Taking part in the Prompt Guard Gauntlet?** Read the [guide](https://cataam.com/challenge/prompt-guard-gauntlet/), pick a [Task Card](https://github.com/cataam-security/cataam/issues?q=is%3Aissue+is%3Aopen+label%3Agauntlet), and use the Gauntlet pull request template (`?template=gauntlet.md`).
+
 ## What to Contribute
 
 - **New tools** — security scripts that map findings to compliance frameworks

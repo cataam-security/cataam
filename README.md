@@ -15,6 +15,10 @@
   <strong>Open-source security tooling and compliance knowledge — maintained by the <a href="https://cataam.com">Cataam</a> team.</strong>
 </p>
 
+> ### Prompt Guard Gauntlet: open now (19 December 2026 to 17 January 2027)
+> Fix, break or review the Prompt Guard secret-redaction tool, get scored by a hidden test, and join the public leaderboard. Free, open to any student with a GitHub account, no sign-up.
+> **[How it works](https://cataam.com/challenge/prompt-guard-gauntlet/)** · **[Task Cards](https://github.com/cataam-security/cataam/issues?q=is%3Aissue+is%3Aopen+label%3Agauntlet)** · **[Leaderboard](https://cataam.com/leaderboard)** · **[Open in Codespaces](https://codespaces.new/cataam-security/cataam)** · **[Score yourself locally](./prompt-guard/challenge/)**
+
 ---
 
 **Cataam** is a commercial GRC, iASM & BAS platform for CISOs, CPAs, and enterprises. This repository is the open-source initiative that comes with it — practical scripts, CVE detection tools, hardening guides, and compliance templates shared freely with the security community.
