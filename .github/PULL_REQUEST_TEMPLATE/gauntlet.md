@@ -2,6 +2,7 @@
 
 **Task Card (issue #):** Closes #
 **Handle:** @
+**College / university (optional, shown on the college leaderboard):** 
 
 ## What does this change do?
 <!-- One paragraph, in your own words. -->
