@@ -1,0 +1,6 @@
+{
+  "name": "Prompt Guard Gauntlet",
+  "image": "mcr.microsoft.com/devcontainers/python:3.12",
+  "postCreateCommand": "cd prompt-guard && python3 tests/test_promptguard.py && python3 challenge/dev_score.py",
+  "customizations": { "vscode": { "extensions": ["ms-python.python"] } }
+}
