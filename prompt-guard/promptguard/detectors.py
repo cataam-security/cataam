@@ -79,6 +79,11 @@ def _luhn_ok(digits: str) -> bool:
 
 
 _ENTROPY_TOKEN_RE = re.compile(r"[A-Za-z0-9+/=_-]{16,}")
+# Harmless text that looks like a high-entropy secret: base64 data URIs (images)
+# and long camelCase identifiers in developer prompts.
+_DATA_URI_TAIL_RE = re.compile(r"(?:data:[^\s,;]+;)?base64\s*,\s*$", re.IGNORECASE)
+_CAMEL_CASE_RE = re.compile(r"[a-z][A-Z]")
+_IDENTIFIER_RE = re.compile(r"[A-Za-z][A-Za-z0-9_]*\Z")
 
 
 class Detector:
@@ -127,6 +132,14 @@ class Detector:
                 if len(tok) < cfg.get("min_len", 24):
                     continue
                 if _shannon_entropy(tok) < cfg.get("threshold", 4.0):
+                    continue
+                # A token inside a data:...;base64, blob is file content, not a credential.
+                if cfg.get("skip_data_uri") and _DATA_URI_TAIL_RE.search(text[max(0, m.start() - 80):m.start()]):
+                    continue
+                # Long camelCase names (getUser...Async_v2) are code identifiers, not tokens.
+                if (cfg.get("skip_camel_case") and _IDENTIFIER_RE.match(tok)
+                        and len(_CAMEL_CASE_RE.findall(tok)) >= 2
+                        and sum(c.isdigit() for c in tok) <= 2):
                     continue
                 if not claim(m.start(), m.end()):
                     continue

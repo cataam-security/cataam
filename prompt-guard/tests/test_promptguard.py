@@ -83,6 +83,19 @@ def test_obfuscated_aws_access_key_space_zwsp_mixed_case():
     assert Engine().restore(res2.redacted, res2.vault) == t2
 
 
+def test_entropy_ignores_data_uris_and_camel_case_identifiers():
+    d = Detector()
+    # Synthetic base64 image content and ordinary code identifiers are not credentials.
+    for text in (
+        "image data: data:image/png;base64,S5nIulyk2kytxKGU2or0ckiEhZMQJdtRw07CVCDQAAtnQOIT1TO",
+        "refactor getUserAuthenticationTokenFromSessionStoreAsync and CustomerOnboardingWorkflowHandler",
+    ):
+        assert d.scan(text) == []
+    # A real-looking high-entropy token still gets flagged.
+    findings = d.scan("token UVl4nuYV+d8fNYvvDbzDZST6IaXqA2h9Uz0+T1SaQ6dDwxlGej")
+    assert any(f.rule_id == "high-entropy-token" for f in findings)
+
+
 if __name__ == "__main__":
     for name, fn in list(globals().items()):
         if name.startswith("test_"):
