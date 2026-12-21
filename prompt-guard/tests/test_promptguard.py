@@ -82,14 +82,32 @@ def test_detects_valid_pan_and_rejects_invalid():
         assert hits[0].category == "pii"
         assert hits[0].severity == "HIGH"
 
-    # Invalid 4th character, wrong length, embedded token, and ordinary uppercase words/codes
-    for bad in ("AAAZZ1234K", "ABCDE1234K", "ABCDE1234", "AAAPZ123K", "XAAAPZ1234K", "ORDERREF12", "HELLO WORLD"):
+    # Invalid 4th character, wrong length, embedded tokens (leading/trailing), and ordinary uppercase words/codes
+    for bad in (
+        "AAAZZ1234K",
+        "ABCDE1234K",
+        "ABCDE1234",
+        "AAAPZ123K",
+        "XAAAPZ1234K",
+        "AAAPZ1234KX",
+        "PREAAAPZ1234KPOST",
+        "ORDERREF12",
+        "HELLO WORLD",
+    ):
         hits = [f for f in det.scan(bad) if f.rule_id == "in-pan"]
         assert hits == [], f"Unexpected PAN match for {bad}"
 
 
 def test_detects_valid_gstin_and_verifies_checksum():
     det = Detector()
+    # Independently published example GSTIN (avoids testing the checksum only against itself)
+    published_gstin = "27AAPFU0939F1ZV"
+    published_hits = det.scan(f"Vendor GSTIN {published_gstin}")
+    assert [f.match for f in published_hits if f.rule_id == "in-gstin"] == [published_gstin]
+    assert [f for f in published_hits if f.rule_id == "in-pan"] == []
+    # A single-character mutation of the check digit must be rejected
+    assert [f for f in det.scan("27AAPFU0939F1ZU") if f.rule_id in ("in-gstin", "in-pan")] == []
+
     valid_gstin = _make_synthetic_gstin("27AAAPZ1234K1Z")
     hits = det.scan(f"GSTIN: {valid_gstin}")
     gstin_hits = [f for f in hits if f.rule_id == "in-gstin"]

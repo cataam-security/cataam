@@ -1,6 +1,6 @@
 """Detection engine for Prompt Guard.
 
-Loads detection rules from rules.json (regex / entropy / Luhn / GSTIN checksum) and scans text for
+Loads detection rules from rules.json (regex / entropy / Luhn) and scans text for
 secrets, PII and other sensitive tokens. Pure standard library — no third-party deps —
 so it runs anywhere a laptop has Python 3.8+.
 """
