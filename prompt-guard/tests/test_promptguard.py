@@ -62,6 +62,101 @@ def test_clean_prompt_is_untouched():
     assert res.redacted == res.original
 
 
+PROVIDER_SAMPLES = [
+    ("SendGrid API Key", "SG." + "abcdefghijklmnopqrstuv" + "." + "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQ"),
+    ("Twilio API Key SID", "SK" + "0123456789abcdef" * 2),
+    ("Azure Storage Account Key", "AccountKey=" + "A" * 86 + "=="),
+    ("Azure SAS Signature", "https://example.blob.core.windows.net/container?sv=2020-08-04&sig=" + "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQ%3D"),
+    ("Cloudflare API Token", "cloudflare_api_token = " + "AbCdEfGhIjKlMnOpQrStUvWxYz0123456789ABCD"),
+    ("Cloudflare Global API Key", "cloudflare_api_key = " + "0123456789abcdef0123456789abcdef01234"),
+    ("Twilio Auth Token", "twilio_auth_token = " + "0123456789abcdef" * 2),
+]
+
+
+def test_detects_provider_tokens():
+    for label, sample in PROVIDER_SAMPLES:
+        labels = {x.label for x in Detector().scan(sample)}
+        assert label in labels, sample
+
+
+def test_provider_names_clean_text_no_findings():
+    f = Detector().scan("How do I configure SendGrid, Twilio, Azure and Cloudflare in Python?")
+    assert f == []
+
+
+def _make_synthetic_gstin(prefix14: str) -> str:
+    alphabet = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+    factor, total = 1, 0
+    for ch in prefix14:
+        product = alphabet.index(ch) * factor
+        total += product // 36 + product % 36
+        factor = 2 if factor == 1 else 1
+    return prefix14 + alphabet[(36 - total % 36) % 36]
+
+
+def test_detects_valid_pan_and_rejects_invalid():
+    det = Detector()
+    for entity in "PCHFATBLJG":
+        pan = f"AAA{entity}Z1234K"
+        hits = [f for f in det.scan(f"my pan is {pan}") if f.rule_id == "in-pan"]
+        assert len(hits) == 1
+        assert hits[0].match == pan
+        assert hits[0].category == "pii"
+        assert hits[0].severity == "HIGH"
+
+    # Invalid 4th character, wrong length, embedded tokens (leading/trailing), and ordinary uppercase words/codes
+    for bad in (
+        "AAAZZ1234K",
+        "ABCDE1234K",
+        "ABCDE1234",
+        "AAAPZ123K",
+        "XAAAPZ1234K",
+        "AAAPZ1234KX",
+        "PREAAAPZ1234KPOST",
+        "ORDERREF12",
+        "HELLO WORLD",
+    ):
+        hits = [f for f in det.scan(bad) if f.rule_id == "in-pan"]
+        assert hits == [], f"Unexpected PAN match for {bad}"
+
+
+def test_detects_valid_gstin_and_verifies_checksum():
+    det = Detector()
+    # Independently published example GSTIN (avoids testing the checksum only against itself)
+    published_gstin = "27AAPFU0939F1ZV"
+    published_hits = det.scan(f"Vendor GSTIN {published_gstin}")
+    assert [f.match for f in published_hits if f.rule_id == "in-gstin"] == [published_gstin]
+    assert [f for f in published_hits if f.rule_id == "in-pan"] == []
+    # A single-character mutation of the check digit must be rejected
+    assert [f for f in det.scan("27AAPFU0939F1ZU") if f.rule_id in ("in-gstin", "in-pan")] == []
+
+    valid_gstin = _make_synthetic_gstin("27AAAPZ1234K1Z")
+    hits = det.scan(f"GSTIN: {valid_gstin}")
+    gstin_hits = [f for f in hits if f.rule_id == "in-gstin"]
+    pan_hits = [f for f in hits if f.rule_id == "in-pan"]
+    assert len(gstin_hits) == 1
+    assert gstin_hits[0].match == valid_gstin
+    assert gstin_hits[0].category == "pii"
+    assert gstin_hits[0].severity == "MEDIUM"
+    assert pan_hits == []
+
+    # Reversible redaction and evidence preview must not expose the raw GSTIN
+    res = Engine().inspect(f"Invoice for {valid_gstin}")
+    assert valid_gstin not in res.redacted
+    assert valid_gstin not in str(res.event)
+
+    # Wrong check character, invalid state code, missing Z, truncated reference
+    wrong_char = "0" if valid_gstin[-1] != "0" else "1"
+    bad_gstin = valid_gstin[:-1] + wrong_char
+    invalid_state = _make_synthetic_gstin("00AAAPZ1234K1Z")
+    invalid_state_hi = _make_synthetic_gstin("45AAAPZ1234K1Z")
+    no_z = "27AAAPZ1234K1A0"
+    truncated = "29ABCDE1234X"
+    for bad in (bad_gstin, invalid_state, invalid_state_hi, no_z, truncated, "INVOICE20260001"):
+        hits = [f for f in det.scan(bad) if f.rule_id in ("in-gstin", "in-pan")]
+        assert hits == [], f"Unexpected GSTIN/PAN match for {bad}: {hits}"
+
+
 if __name__ == "__main__":
     for name, fn in list(globals().items()):
         if name.startswith("test_"):
