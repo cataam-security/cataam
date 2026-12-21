@@ -1,21 +1,51 @@
 """Detection engine for Prompt Guard.
 
-Loads detection rules from rules.json (regex / entropy / Luhn) and scans text for
-secrets, PII and other sensitive tokens. Pure standard library — no third-party deps —
-so it runs anywhere a laptop has Python 3.8+.
+Supports regex, entropy, checksums and common secret obfuscation.
+Pure standard library — no third-party dependencies.
 """
+
 from __future__ import annotations
 
+import base64
+import binascii
 import json
 import math
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
 from typing import List, Optional
+from urllib.parse import unquote
 
 _RULES_PATH = Path(__file__).with_name("rules.json")
 
-SEVERITY_ORDER = {"CRITICAL": 4, "HIGH": 3, "MEDIUM": 2, "LOW": 1, "INFO": 0}
+SEVERITY_ORDER = {
+    "CRITICAL": 4,
+    "HIGH": 3,
+    "MEDIUM": 2,
+    "LOW": 1,
+    "INFO": 0,
+}
+
+ZERO_WIDTH = {"\u200b", "\u200c", "\u200d", "\ufeff", "\u2060"}
+
+HOMOGLYPHS = str.maketrans(
+    {
+        "а": "a",
+        "е": "e",
+        "о": "o",
+        "р": "p",
+        "с": "c",
+        "х": "x",
+        "А": "A",
+        "Е": "E",
+        "К": "K",
+        "М": "M",
+        "О": "O",
+        "Р": "P",
+        "Ѕ": "S",
+        "Т": "T",
+    }
+)
 
 
 def max_severity(findings) -> str:
@@ -26,10 +56,9 @@ def max_severity(findings) -> str:
 
 @dataclass
 class Finding:
-    """One detected sensitive span."""
     rule_id: str
     label: str
-    category: str          # secret | pii | code
+    category: str
     severity: str
     start: int
     end: int
@@ -37,8 +66,9 @@ class Finding:
     detail: str = ""
 
     def redacted_preview(self) -> str:
-        """A non-sensitive preview for logs/evidence — never the raw secret."""
         m = self.match
+        if not m:
+            return "***"
         if len(m) <= 8:
             return m[0] + "***"
         return f"{m[:3]}…{m[-2:]} ({len(m)} chars)"
@@ -59,82 +89,387 @@ class Finding:
 def _shannon_entropy(s: str) -> float:
     if not s:
         return 0.0
+
     counts = {c: s.count(c) for c in set(s)}
     n = len(s)
+
     return -sum((c / n) * math.log2(c / n) for c in counts.values())
 
 
 def _luhn_ok(digits: str) -> bool:
     d = [int(c) for c in digits if c.isdigit()]
+
     if not 13 <= len(d) <= 19:
         return False
-    checksum, parity = 0, len(d) % 2
-    for i, n in enumerate(d):
-        if i % 2 == parity:
+
+    total = 0
+
+    for i, n in enumerate(reversed(d)):
+        if i % 2:
             n *= 2
             if n > 9:
                 n -= 9
-        checksum += n
-    return checksum % 10 == 0
+        total += n
+
+    return total % 10 == 0
+
+
+_GSTIN_CHARS = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+
+
+def _gstin_ok(s: str) -> bool:
+    if not re.fullmatch(
+        r"[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][1-9A-Z]Z[0-9A-Z]",
+        s,
+    ):
+        return False
+
+    factor = 1
+    total = 0
+
+    for ch in s[:14]:
+        value = _GSTIN_CHARS.index(ch) * factor
+        total += value // 36 + value % 36
+        factor = 2 if factor == 1 else 1
+
+    expected = _GSTIN_CHARS[(36 - total % 36) % 36]
+    return expected == s[14]
+
+
+# Verhoeff checksum tables
+_D = [
+    [0, 1, 2, 3, 4, 5, 6, 7, 8, 9],
+    [1, 2, 3, 4, 0, 6, 7, 8, 9, 5],
+    [2, 3, 4, 0, 1, 7, 8, 9, 5, 6],
+    [3, 4, 0, 1, 2, 8, 9, 5, 6, 7],
+    [4, 0, 1, 2, 3, 9, 5, 6, 7, 8],
+    [5, 9, 8, 7, 6, 0, 4, 3, 2, 1],
+    [6, 5, 9, 8, 7, 1, 0, 4, 3, 2],
+    [7, 6, 5, 9, 8, 2, 1, 0, 4, 3],
+    [8, 7, 6, 5, 9, 3, 2, 1, 0, 4],
+    [9, 8, 7, 6, 5, 4, 3, 2, 1, 0],
+]
+
+_P = [
+    [0, 1, 2, 3, 4, 5, 6, 7, 8, 9],
+    [1, 5, 7, 6, 2, 8, 3, 0, 9, 4],
+    [5, 8, 0, 3, 7, 9, 6, 1, 4, 2],
+    [8, 9, 1, 6, 0, 4, 3, 5, 2, 7],
+    [9, 4, 5, 3, 1, 2, 6, 8, 7, 0],
+    [4, 2, 8, 6, 5, 7, 3, 9, 0, 1],
+    [2, 7, 9, 3, 8, 0, 6, 4, 1, 5],
+    [7, 0, 4, 6, 9, 1, 3, 2, 5, 8],
+]
+
+
+def _verhoeff_ok(number: str) -> bool:
+    number = re.sub(r"\s+", "", number)
+
+    if not number.isdigit() or len(number) != 12:
+        return False
+
+    c = 0
+    for i, ch in enumerate(reversed(number)):
+        c = _D[c][_P[i % 8][int(ch)]]
+
+    return c == 0
+
+
+def _iban_ok(value: str) -> bool:
+    value = value.translate(HOMOGLYPHS)
+    s = re.sub(r"\s+", "", value).upper()
+
+    if not re.fullmatch(r"[A-Z]{2}\d{2}[A-Z0-9]{11,30}", s):
+        return False
+
+    rearranged = s[4:] + s[:4]
+    expanded = "".join(str(int(ch, 36)) for ch in rearranged)
+
+    return int(expanded) % 97 == 1
 
 
 _ENTROPY_TOKEN_RE = re.compile(r"[A-Za-z0-9+/=_-]{16,}")
+
+
+_EXTRA_RULES = [
+    {
+        "id": "aadhaar",
+        "label": "Aadhaar Number",
+        "category": "pii",
+        "severity": "HIGH",
+        "pattern": r"(?<!\d)\d(?:[\s-]*\d){11}(?!\d)",
+        "validator": "aadhaar",
+    },
+    {
+        "id": "iban",
+        "label": "IBAN",
+        "category": "pii",
+        "severity": "HIGH",
+        "pattern": r"\b[A-Z]{2}\s*\d{2}(?:\s*[A-Z0-9]){11,30}\b",
+        "validator": "iban",
+    },
+    {
+        "id": "sendgrid-api-key",
+        "label": "SendGrid API Key",
+        "category": "secret",
+        "severity": "CRITICAL",
+        "pattern": r"\bSG\.[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{16,}\b",
+    },
+    {
+        "id": "twilio-api-key",
+        "label": "Twilio API Key",
+        "category": "secret",
+        "severity": "HIGH",
+        "pattern": r"\bSK[0-9a-fA-F]{32}\b",
+    },
+]
+
+
+def _mapped_view(text: str, mode: str):
+    """Return transformed text and per-character original offsets."""
+
+    chars = []
+    mapping = []
+    i = 0
+
+    while i < len(text):
+        ch = text[i]
+
+        # Remove zero-width characters.
+        if ch in ZERO_WIDTH:
+            i += 1
+            continue
+
+        # Remove shell-style line continuations.
+        if mode == "compact" and ch == "\\":
+            if text[i + 1 : i + 2] == "\n":
+                i += 2
+                continue
+
+            if text[i + 1 : i + 3] == "\r\n":
+                i += 3
+                continue
+
+        if mode == "compact":
+            # Remove spaces, tabs and line breaks.
+            if ch.isspace():
+                i += 1
+                continue
+
+            chars.append(ch.translate(HOMOGLYPHS))
+            mapping.append((i, i + 1))
+
+        elif mode == "normal":
+            chars.append(ch.translate(HOMOGLYPHS))
+            mapping.append((i, i + 1))
+
+        elif mode == "url":
+            if ch == "%" and i + 2 < len(text):
+                code = text[i + 1 : i + 3]
+
+                if re.fullmatch(r"[0-9A-Fa-f]{2}", code):
+                    chars.append(chr(int(code, 16)))
+                    mapping.append((i, i + 3))
+                    i += 3
+                    continue
+
+            chars.append(ch)
+            mapping.append((i, i + 1))
+
+        else:
+            chars.append(ch)
+            mapping.append((i, i + 1))
+
+        i += 1
+
+    return "".join(chars), mapping
+
+
+def _decoded_candidates(text: str):
+    """Yield decoded text with offsets pointing to encoded source."""
+
+    # Base64 candidates.
+    for m in re.finditer(
+        r"(?<![A-Za-z0-9+/=])[A-Za-z0-9+/]{8,}={0,2}(?![A-Za-z0-9+/=])",
+        text,
+    ):
+        token = m.group(0)
+
+        try:
+            padded = token + "=" * (-len(token) % 4)
+            raw = base64.b64decode(padded, validate=True)
+            decoded = raw.decode("ascii")
+        except (ValueError, UnicodeDecodeError, binascii.Error):
+            continue
+
+        if decoded:
+            mapping = [(m.start(), m.end())] * len(decoded)
+            yield decoded, mapping, "base64"
+
+    # Hex candidates.
+    for m in re.finditer(
+        r"(?<![0-9A-Fa-f])[0-9A-Fa-f]{16,}(?![0-9A-Fa-f])",
+        text,
+    ):
+        token = m.group(0)
+
+        if len(token) % 2:
+            continue
+
+        try:
+            decoded = bytes.fromhex(token).decode("ascii")
+        except (ValueError, UnicodeDecodeError):
+            continue
+
+        if decoded:
+            mapping = [(m.start(), m.end())] * len(decoded)
+            yield decoded, mapping, "hex"
 
 
 class Detector:
     """Compiled rule set. Construct once, reuse across scans."""
 
     def __init__(self, rules: Optional[List[dict]] = None):
+
         if rules is None:
-            data = json.loads(_RULES_PATH.read_text())
+            data = json.loads(_RULES_PATH.read_text(encoding="utf-8"))
             rules = data["rules"]
+
         self.regex_rules = []
         self.entropy_rules = []
-        for r in rules:
-            if r.get("entropy"):
-                self.entropy_rules.append(r)
-            elif r.get("pattern"):
-                self.regex_rules.append((r, re.compile(r["pattern"])))
+
+        rules = list(rules) + _EXTRA_RULES
+
+        for rule in rules:
+            if rule.get("entropy"):
+                self.entropy_rules.append(rule)
+
+            elif rule.get("pattern"):
+                self.regex_rules.append((rule, re.compile(rule["pattern"])))
 
     def scan(self, text: str) -> List[Finding]:
-        findings: List[Finding] = []
-        spans: List[tuple] = []  # (start, end) already-claimed, to dedupe overlaps
 
-        def claim(s, e):
-            for (cs, ce) in spans:
-                if s < ce and e > cs:
+        findings: List[Finding] = []
+        spans = []
+
+        def claim(start, end):
+            if start >= end:
+                return False
+
+            for old_start, old_end in spans:
+                if start < old_end and end > old_start:
                     return False
-            spans.append((s, e))
+
+            spans.append((start, end))
             return True
 
-        for rule, rx in self.regex_rules:
-            for m in rx.finditer(text):
-                # if the rule has a capture group, the secret is the group; else the whole match
-                grp = m.group(1) if rx.groups else m.group(0)
-                gs = m.start(1) if rx.groups else m.start(0)
-                ge = m.end(1) if rx.groups else m.end(0)
-                if rule.get("luhn") and not _luhn_ok(grp):
-                    continue
-                if not claim(gs, ge):
-                    continue
-                findings.append(Finding(rule["id"], rule["label"], rule["category"],
-                                        rule["severity"], gs, ge, grp))
+        def scan_view(view, mapping, detail=""):
 
+            for rule, rx in self.regex_rules:
+                for match in rx.finditer(view):
+
+                    if rx.groups:
+                        value = match.group(1)
+                        start_view = match.start(1)
+                        end_view = match.end(1)
+                    else:
+                        value = match.group(0)
+                        start_view = match.start(0)
+                        end_view = match.end(0)
+
+                    if not value or not mapping:
+                        continue
+
+                    if start_view >= len(mapping) or end_view - 1 >= len(mapping):
+                        continue
+
+                    original_start = mapping[start_view][0]
+                    original_end = mapping[end_view - 1][1]
+
+                    # Validate checksum-based rules.
+                    if rule.get("luhn") and not _luhn_ok(value):
+                        continue
+
+                    if rule.get("gstin") and not _gstin_ok(value):
+                        continue
+
+                    if rule.get("validator") == "aadhaar" and not _verhoeff_ok(value):
+                        continue
+
+                    if rule.get("validator") == "iban" and not _iban_ok(value):
+                        continue
+
+                    if not claim(original_start, original_end):
+                        continue
+
+                    findings.append(
+                        Finding(
+                            rule["id"],
+                            rule["label"],
+                            rule["category"],
+                            rule["severity"],
+                            original_start,
+                            original_end,
+                            text[original_start:original_end],
+                            detail=detail,
+                        )
+                    )
+
+        # 1. Original text.
+        identity = [(i, i + 1) for i in range(len(text))]
+        scan_view(text, identity)
+
+        # 2. Unicode homoglyph and zero-width normalization.
+        normal, normal_map = _mapped_view(text, "normal")
+        scan_view(normal, normal_map, "normalized")
+
+        # 3. Space and line-break obfuscation.
+        compact, compact_map = _mapped_view(text, "compact")
+        scan_view(compact, compact_map, "compact")
+
+        # 4. Percent-encoded secrets.
+        url_view, url_map = _mapped_view(text, "url")
+        scan_view(url_view, url_map, "url-decoded")
+
+        # 5. Base64 and hexadecimal encoded secrets.
+        for decoded, mapping, encoding in _decoded_candidates(text):
+            scan_view(decoded, mapping, encoding)
+
+        # 6. Entropy detection on original text only.
         for rule in self.entropy_rules:
+
             cfg = rule["entropy"]
-            for m in _ENTROPY_TOKEN_RE.finditer(text):
-                tok = m.group(0)
-                if len(tok) < cfg.get("min_len", 24):
+
+            for match in _ENTROPY_TOKEN_RE.finditer(text):
+
+                token = match.group(0)
+
+                if len(token) < cfg.get("min_len", 24):
                     continue
-                if _shannon_entropy(tok) < cfg.get("threshold", 4.0):
+
+                entropy = _shannon_entropy(token)
+
+                if entropy < cfg.get("threshold", 4.0):
                     continue
-                if not claim(m.start(), m.end()):
+
+                if not claim(match.start(), match.end()):
                     continue
-                findings.append(Finding(rule["id"], rule["label"], rule["category"],
-                                        rule["severity"], m.start(), m.end(), tok,
-                                        detail=f"entropy={_shannon_entropy(tok):.2f}"))
+
+                findings.append(
+                    Finding(
+                        rule["id"],
+                        rule["label"],
+                        rule["category"],
+                        rule["severity"],
+                        match.start(),
+                        match.end(),
+                        token,
+                        detail=f"entropy={entropy:.2f}",
+                    )
+                )
 
         findings.sort(key=lambda f: f.start)
+
         return findings
 
     @staticmethod
