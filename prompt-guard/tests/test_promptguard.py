@@ -62,6 +62,27 @@ def test_clean_prompt_is_untouched():
     assert res.redacted == res.original
 
 
+def test_obfuscated_aws_access_key_space_zwsp_mixed_case():
+    d = Detector()
+    # spaced + mixed case (synthetic AWS example key) - whole key redacted, surrounding text untouched
+    t1 = "key AkIa IoSf OdNn 7ExA mPlE please"
+    f1 = [f for f in d.scan(t1) if f.rule_id == "aws-access-key-id"]
+    assert len(f1) == 1
+    assert t1[f1[0].start:f1[0].end] == "AkIa IoSf OdNn 7ExA mPlE"
+    res1 = Engine().inspect(t1)
+    assert res1.redacted == "key «PG:AWS_ACCESS_KEY_ID:1» please"
+    assert Engine().restore(res1.redacted, res1.vault) == t1
+
+    # zero-width space + mixed case
+    t2 = "key AKIA\u200biosfodnn7EXAMPLE ok"
+    f2 = [f for f in d.scan(t2) if f.rule_id == "aws-access-key-id"]
+    assert len(f2) == 1
+    assert t2[f2[0].start:f2[0].end] == "AKIA\u200biosfodnn7EXAMPLE"
+    res2 = Engine().inspect(t2)
+    assert res2.redacted == "key «PG:AWS_ACCESS_KEY_ID:1» ok"
+    assert Engine().restore(res2.redacted, res2.vault) == t2
+
+
 if __name__ == "__main__":
     for name, fn in list(globals().items()):
         if name.startswith("test_"):

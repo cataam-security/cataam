@@ -131,7 +131,7 @@ python3 -m promptguard.cli push --input evidence.jsonl
 
 ## Contributing — detection rules are the flywheel
 
-The highest-leverage contribution is **detection rules**. Add a pattern to [`promptguard/rules.json`](./promptguard/rules.json) — no code changes needed — and a test case. New secret formats, regional PII, and framework-mapping refinements are all welcome. See [ARCHITECTURE.md → Rule packs](./ARCHITECTURE.md#rule-packs) and the repo [CONTRIBUTING.md](../CONTRIBUTING.md).
+The highest-leverage contribution is **detection rules**. Add a pattern to [`promptguard/rules.json`](./promptguard/rules.json) — no code changes needed — and a test case. New secret formats, regional PII, and framework-mapping refinements are all welcome. The AWS access key rule also detects keys obfuscated with spaces, tabs, non-breaking spaces or zero-width characters between characters (case-insensitively), so the full span is redacted. See [ARCHITECTURE.md → Rule packs](./ARCHITECTURE.md#rule-packs) and the repo [CONTRIBUTING.md](../CONTRIBUTING.md).
 
 ```bash
 python3 tests/test_promptguard.py     # run the tests
