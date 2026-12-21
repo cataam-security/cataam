@@ -62,6 +62,28 @@ def test_clean_prompt_is_untouched():
     assert res.redacted == res.original
 
 
+PROVIDER_SAMPLES = [
+    ("SendGrid API Key", "SG." + "abcdefghijklmnopqrstuv" + "." + "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQ"),
+    ("Twilio API Key SID", "SK" + "0123456789abcdef" * 2),
+    ("Azure Storage Account Key", "AccountKey=" + "A" * 86 + "=="),
+    ("Azure SAS Signature", "https://example.blob.core.windows.net/container?sv=2020-08-04&sig=" + "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQ%3D"),
+    ("Cloudflare API Token", "cloudflare_api_token = " + "AbCdEfGhIjKlMnOpQrStUvWxYz0123456789ABCD"),
+    ("Cloudflare Global API Key", "cloudflare_api_key = " + "0123456789abcdef0123456789abcdef01234"),
+    ("Twilio Auth Token", "twilio_auth_token = " + "0123456789abcdef" * 2),
+]
+
+
+def test_detects_provider_tokens():
+    for label, sample in PROVIDER_SAMPLES:
+        labels = {x.label for x in Detector().scan(sample)}
+        assert label in labels, sample
+
+
+def test_provider_names_clean_text_no_findings():
+    f = Detector().scan("How do I configure SendGrid, Twilio, Azure and Cloudflare in Python?")
+    assert f == []
+
+
 def _make_synthetic_gstin(prefix14: str) -> str:
     alphabet = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ"
     factor, total = 1, 0
