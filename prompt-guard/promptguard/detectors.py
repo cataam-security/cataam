@@ -14,6 +14,7 @@ import re
 from dataclasses import dataclass
 from pathlib import Path
 from typing import List, Optional
+from urllib.parse import unquote
 
 _RULES_PATH = Path(__file__).with_name("rules.json")
 
@@ -88,17 +89,21 @@ class Finding:
 def _shannon_entropy(s: str) -> float:
     if not s:
         return 0.0
+
     counts = {c: s.count(c) for c in set(s)}
     n = len(s)
+
     return -sum((c / n) * math.log2(c / n) for c in counts.values())
 
 
 def _luhn_ok(digits: str) -> bool:
     d = [int(c) for c in digits if c.isdigit()]
+
     if not 13 <= len(d) <= 19:
         return False
 
     total = 0
+
     for i, n in enumerate(reversed(d)):
         if i % 2:
             n *= 2
@@ -131,6 +136,7 @@ def _gstin_ok(s: str) -> bool:
     return expected == s[14]
 
 
+# Verhoeff checksum tables
 _D = [
     [0, 1, 2, 3, 4, 5, 6, 7, 8, 9],
     [1, 2, 3, 4, 0, 6, 7, 8, 9, 5],
@@ -157,12 +163,11 @@ _P = [
 
 
 def _verhoeff_ok(number: str) -> bool:
-    number = re.sub(r"\s+", "", number)
-
     if not number.isdigit() or len(number) != 12:
         return False
 
     c = 0
+
     for i, ch in enumerate(reversed(number)):
         c = _D[c][_P[i % 8][int(ch)]]
 
@@ -170,7 +175,6 @@ def _verhoeff_ok(number: str) -> bool:
 
 
 def _iban_ok(value: str) -> bool:
-    value = value.translate(HOMOGLYPHS)
     s = re.sub(r"\s+", "", value).upper()
 
     if not re.fullmatch(r"[A-Z]{2}\d{2}[A-Z0-9]{11,30}", s):
@@ -187,20 +191,20 @@ _ENTROPY_TOKEN_RE = re.compile(r"[A-Za-z0-9+/=_-]{16,}")
 
 _EXTRA_RULES = [
     {
-        "id": "aadhaar",
-        "label": "Aadhaar Number",
-        "category": "pii",
-        "severity": "HIGH",
-        "pattern": r"(?<!\d)\d(?:[\s-]*\d){11}(?!\d)",
-        "validator": "aadhaar",
-    },
-    {
         "id": "iban",
         "label": "IBAN",
         "category": "pii",
         "severity": "HIGH",
-        "pattern": r"\b[A-Z]{2}\s*\d{2}(?:\s*[A-Z0-9]){11,30}\b",
+        "pattern": r"\b[A-Z]{2}\d{2}[A-Z0-9]{11,30}\b",
         "validator": "iban",
+    },
+    {
+        "id": "aadhaar",
+        "label": "Aadhaar Number",
+        "category": "pii",
+        "severity": "HIGH",
+        "pattern": r"\b\d{12}\b",
+        "validator": "aadhaar",
     },
     {
         "id": "sendgrid-api-key",
@@ -224,24 +228,30 @@ def _mapped_view(text: str, mode: str):
 
     chars = []
     mapping = []
+
     i = 0
 
     while i < len(text):
         ch = text[i]
 
+        # Remove zero-width characters.
         if ch in ZERO_WIDTH:
             i += 1
             continue
 
-        if mode == "compact" and ch == "\\":
-            if text[i + 1 : i + 2] == "\n":
-                i += 2
-                continue
-            if text[i + 1 : i + 3] == "\r\n":
-                i += 3
-                continue
+        # Remove backslash-newline continuations before compacting.
+        if (
+            mode in {"compact", "url_compact"}
+            and ch == "\\"
+            and i + 1 < len(text)
+            and text[i + 1] in {"\n", "\r"}
+        ):
+            i += 2
+            if i < len(text) and text[i - 1] == "\r" and text[i] == "\n":
+                i += 1
+            continue
 
-        if mode == "compact":
+        if mode in {"compact", "url_compact"}:
             if ch.isspace():
                 i += 1
                 continue
@@ -253,9 +263,10 @@ def _mapped_view(text: str, mode: str):
             chars.append(ch.translate(HOMOGLYPHS))
             mapping.append((i, i + 1))
 
-        elif mode == "url":
+        elif mode in {"url", "url_compact"}:
             if ch == "%" and i + 2 < len(text):
                 code = text[i + 1 : i + 3]
+
                 if re.fullmatch(r"[0-9A-Fa-f]{2}", code):
                     chars.append(chr(int(code, 16)))
                     mapping.append((i, i + 3))
@@ -277,6 +288,7 @@ def _mapped_view(text: str, mode: str):
 def _decoded_candidates(text: str):
     """Yield decoded text with offsets pointing to encoded source."""
 
+    # Base64 candidates.
     for m in re.finditer(
         r"(?<![A-Za-z0-9+/=])[A-Za-z0-9+/]{8,}={0,2}(?![A-Za-z0-9+/=])",
         text,
@@ -294,6 +306,7 @@ def _decoded_candidates(text: str):
             mapping = [(m.start(), m.end())] * len(decoded)
             yield decoded, mapping, "base64"
 
+    # Hex candidates.
     for m in re.finditer(
         r"(?<![0-9A-Fa-f])[0-9A-Fa-f]{16,}(?![0-9A-Fa-f])",
         text,
@@ -328,8 +341,12 @@ class Detector:
         rules = list(rules) + _EXTRA_RULES
 
         for rule in rules:
+            if rule.get("id") == "openai-api-key":
+                rule = dict(rule)
+                rule["pattern"] = r"\bsk-(?!ant-)(?:proj-)?[A-Za-z0-9_-]{20,}\b"
             if rule.get("entropy"):
                 self.entropy_rules.append(rule)
+
             elif rule.get("pattern"):
                 self.regex_rules.append((rule, re.compile(rule["pattern"])))
 
@@ -352,7 +369,23 @@ class Detector:
         def scan_view(view, mapping, detail=""):
 
             for rule, rx in self.regex_rules:
-                for match in rx.finditer(view):
+
+                active_rx = rx
+                if detail in {"compact", "url-compact"}:
+                    compact_rules = {
+                        "aws-access-key-id",
+                        "anthropic-api-key",
+                        "openai-api-key",
+                        "stripe-secret-key",
+                        "twilio-api-key",
+                        "sendgrid-api-key",
+                        "aadhaar",
+                        "iban",
+                    }
+                    if rule["id"] in compact_rules:
+                        active_rx = re.compile(rx.pattern.replace(r"\b", ""), rx.flags)
+
+                for match in active_rx.finditer(view):
 
                     if rx.groups:
                         value = match.group(1)
@@ -372,6 +405,7 @@ class Detector:
                     original_start = mapping[start_view][0]
                     original_end = mapping[end_view - 1][1]
 
+                    # Validate checksum-based rules.
                     if rule.get("luhn") and not _luhn_ok(value):
                         continue
 
@@ -384,7 +418,61 @@ class Detector:
                     if rule.get("validator") == "iban" and not _iban_ok(value):
                         continue
 
-                    if not claim(original_start, original_end):
+                    overlapping = [
+                        f
+                        for f in findings
+                        if original_start < f.end and original_end > f.start
+                    ]
+                    replaceable_specific = {
+                        "aws-access-key-id",
+                        "anthropic-api-key",
+                        "openai-api-key",
+                        "stripe-secret-key",
+                        "twilio-api-key",
+                        "sendgrid-api-key",
+                        "iban",
+                    }
+
+                    if overlapping:
+                        if not (
+                            rule["id"] in replaceable_specific
+                            and all(
+                                f.rule_id == "generic-assigned-secret"
+                                for f in overlapping
+                            )
+                        ):
+                            continue
+                        for old_finding in overlapping:
+                            spans.remove((old_finding.start, old_finding.end))
+                            findings.remove(old_finding)
+
+                    overlapping = [
+                        f
+                        for f in findings
+                        if original_start < f.end and original_end > f.start
+                    ]
+
+                    # A checksum-valid Aadhaar found after decoding (hex/base64)
+                    # should replace a shorter partial Aadhaar match found in
+                    # the original or compact view.
+                    if detail in {"hex", "base64"} and rule["id"] == "aadhaar":
+                        aadhaar_overlaps = [
+                            f for f in overlapping if f.rule_id == "aadhaar"
+                        ]
+
+                        if aadhaar_overlaps and all(
+                            (f.end - f.start) < (original_end - original_start)
+                            for f in aadhaar_overlaps
+                        ):
+                            for old_finding in aadhaar_overlaps:
+                                spans.remove((old_finding.start, old_finding.end))
+                                findings.remove(old_finding)
+
+                            overlapping = [
+                                f for f in overlapping if f.rule_id != "aadhaar"
+                            ]
+
+                    if overlapping or not claim(original_start, original_end):
                         continue
 
                     findings.append(
@@ -415,6 +503,15 @@ class Detector:
         # 4. Percent-encoded secrets.
         url_view, url_map = _mapped_view(text, "url")
         scan_view(url_view, url_map, "url-decoded")
+
+        url_compact_chars = []
+        url_compact_map = []
+        for ch, mapped_span in zip(url_view, url_map):
+            if ch.isspace():
+                continue
+            url_compact_chars.append(ch.translate(HOMOGLYPHS))
+            url_compact_map.append(mapped_span)
+        scan_view("".join(url_compact_chars), url_compact_map, "url-compact")
 
         # 5. Base64 and hexadecimal encoded secrets.
         for decoded, mapping, encoding in _decoded_candidates(text):
@@ -454,6 +551,7 @@ class Detector:
                 )
 
         findings.sort(key=lambda f: f.start)
+
         return findings
 
     @staticmethod
