@@ -14,7 +14,6 @@ import re
 from dataclasses import dataclass
 from pathlib import Path
 from typing import List, Optional
-from urllib.parse import unquote
 
 _RULES_PATH = Path(__file__).with_name("rules.json")
 
@@ -89,21 +88,17 @@ class Finding:
 def _shannon_entropy(s: str) -> float:
     if not s:
         return 0.0
-
     counts = {c: s.count(c) for c in set(s)}
     n = len(s)
-
     return -sum((c / n) * math.log2(c / n) for c in counts.values())
 
 
 def _luhn_ok(digits: str) -> bool:
     d = [int(c) for c in digits if c.isdigit()]
-
     if not 13 <= len(d) <= 19:
         return False
 
     total = 0
-
     for i, n in enumerate(reversed(d)):
         if i % 2:
             n *= 2
@@ -136,7 +131,6 @@ def _gstin_ok(s: str) -> bool:
     return expected == s[14]
 
 
-# Verhoeff checksum tables
 _D = [
     [0, 1, 2, 3, 4, 5, 6, 7, 8, 9],
     [1, 2, 3, 4, 0, 6, 7, 8, 9, 5],
@@ -235,23 +229,19 @@ def _mapped_view(text: str, mode: str):
     while i < len(text):
         ch = text[i]
 
-        # Remove zero-width characters.
         if ch in ZERO_WIDTH:
             i += 1
             continue
 
-        # Remove shell-style line continuations.
         if mode == "compact" and ch == "\\":
             if text[i + 1 : i + 2] == "\n":
                 i += 2
                 continue
-
             if text[i + 1 : i + 3] == "\r\n":
                 i += 3
                 continue
 
         if mode == "compact":
-            # Remove spaces, tabs and line breaks.
             if ch.isspace():
                 i += 1
                 continue
@@ -266,7 +256,6 @@ def _mapped_view(text: str, mode: str):
         elif mode == "url":
             if ch == "%" and i + 2 < len(text):
                 code = text[i + 1 : i + 3]
-
                 if re.fullmatch(r"[0-9A-Fa-f]{2}", code):
                     chars.append(chr(int(code, 16)))
                     mapping.append((i, i + 3))
@@ -288,7 +277,6 @@ def _mapped_view(text: str, mode: str):
 def _decoded_candidates(text: str):
     """Yield decoded text with offsets pointing to encoded source."""
 
-    # Base64 candidates.
     for m in re.finditer(
         r"(?<![A-Za-z0-9+/=])[A-Za-z0-9+/]{8,}={0,2}(?![A-Za-z0-9+/=])",
         text,
@@ -306,7 +294,6 @@ def _decoded_candidates(text: str):
             mapping = [(m.start(), m.end())] * len(decoded)
             yield decoded, mapping, "base64"
 
-    # Hex candidates.
     for m in re.finditer(
         r"(?<![0-9A-Fa-f])[0-9A-Fa-f]{16,}(?![0-9A-Fa-f])",
         text,
@@ -343,7 +330,6 @@ class Detector:
         for rule in rules:
             if rule.get("entropy"):
                 self.entropy_rules.append(rule)
-
             elif rule.get("pattern"):
                 self.regex_rules.append((rule, re.compile(rule["pattern"])))
 
@@ -386,7 +372,6 @@ class Detector:
                     original_start = mapping[start_view][0]
                     original_end = mapping[end_view - 1][1]
 
-                    # Validate checksum-based rules.
                     if rule.get("luhn") and not _luhn_ok(value):
                         continue
 
@@ -469,7 +454,6 @@ class Detector:
                 )
 
         findings.sort(key=lambda f: f.start)
-
         return findings
 
     @staticmethod
