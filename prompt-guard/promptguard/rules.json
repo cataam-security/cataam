@@ -9,7 +9,7 @@
     {"id": "anthropic-api-key", "label": "Anthropic API Key", "category": "secret", "severity": "CRITICAL", "pattern": "\\bsk-ant-[A-Za-z0-9_-]{20,}\\b"},
     {"id": "google-api-key", "label": "Google API Key", "category": "secret", "severity": "CRITICAL", "pattern": "\\bAIza[0-9A-Za-z_-]{35}\\b"},
     {"id": "slack-token", "label": "Slack Token", "category": "secret", "severity": "HIGH", "pattern": "\\bxox[baprs]-[0-9A-Za-z-]{10,}\\b"},
-    {"id": "stripe-secret-key", "label": "Stripe Secret Key", "category": "secret", "severity": "CRITICAL", "pattern": "\\b(?:sk|rk)_(?:live|test)_[0-9A-Za-z]{16,99}\\b"},
+    {"id": "stripe-secret-key", "label": "Stripe Secret Key", "category": "secret", "severity": "CRITICAL", "pattern": "\\b(?:sk|rk)_(?:live|test)_[0-9A-Za-z]{20,}\\b"},
     {"id": "private-key-block", "label": "Private Key (PEM)", "category": "secret", "severity": "CRITICAL", "pattern": "-----BEGIN (?:RSA |EC |OPENSSH |DSA |PGP )?PRIVATE KEY-----"},
     {"id": "jwt", "label": "JSON Web Token", "category": "secret", "severity": "HIGH", "pattern": "\\beyJ[A-Za-z0-9_-]{8,}\\.[A-Za-z0-9_-]{8,}\\.[A-Za-z0-9_-]{8,}\\b"},
     {"id": "slack-webhook", "label": "Slack Webhook URL", "category": "secret", "severity": "HIGH", "pattern": "https://hooks\\.slack\\.com/services/[A-Za-z0-9/_+-]+"},
