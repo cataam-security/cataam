@@ -275,6 +275,9 @@ def test_requires_never_hides_a_match():
         "Passwd: correcthorse", "client-secret=abcdefgh", "ASIA" + "A1" * 8, "auth_token: abcdefgh1",
         _make_synthetic_gstin("27AAAPZ1234K1Z"), "AAAPZ1234K", "123-45-6789", "415-555-0132", "4111 1111 1111 1111",
         "2341 2341 2346",
+        "npm_token=a8f5f167f44f4964e6c998", "- name: DB_PASSWORD\n  value: abcdefgh1",
+        'variable "db_password" {\n  default = "abcdefgh1"\n}', "login --password abcdefgh1", "Authorization: Basic YWRtaW46aHVudGVyMg==", "my password is abcdefgh1",
+        "<password>abcdefgh1</password>", "machine a.b login c password abcdefgh1", "curl -u bob:abcdefgh1 https://a.b",
     ]
     for rule in json.loads(_RULES_PATH.read_text())["rules"]:
         shortcuts = {"requires", "four_digits"} & rule.keys()
@@ -545,6 +548,76 @@ def test_github_tokens_are_checked_by_checksum():
             assert Detector().scan(f"push fails with {wrong} today") == []
     pat = "github_pat_" + _random_token(rng, 22).replace("+", "a").replace("/", "b") + "_" + "Zz19" * 14 + "abc"
     _assert_whole_match(f"token: {pat}", pat, "github-token")
+
+
+def test_secrets_in_config_files():
+    pw = "vT9!kq#Lm2^x"
+    encoded = _b64("vT9kqLm2x-prod")
+    for text, secret in (
+        (f"DB_PASSWORD={pw}\nDB_PORT=5432", pw),
+        (f'export STRIPE_WEBHOOK_SECRET="{pw}"', pw),
+        (f"PGPASSWORD={pw} psql -h localhost", pw),
+        (f"NPM_TOKEN=a8f5f167f44f4964e6c998\n", "a8f5f167f44f4964e6c998"),
+        (f"database:\n  host: db.internal\n  password: {pw}\n  port: 5432", pw),
+        (f"redis:\n  auth_token: '{pw}'", pw),
+        ("password: \"correct, horse; battery\"", "correct, horse; battery"),
+        (f"apiVersion: v1\nkind: Secret\ndata:\n  db-password: {encoded}\n", encoded),
+        (f"env:\n  - name: DB_PASSWORD\n    value: \"{pw}\"\n  - name: PORT\n    value: \"8080\"", pw),
+        (f'resource "aws_db_instance" "main" {{\n  username = "admin"\n  password = "{pw}"\n}}', pw),
+        (f'variable "db_password" {{\n  type    = string\n  default = "{pw}"\n}}', pw),
+        (f'{{"clientSecret": "{pw}", "timeout": 30}}', pw),
+        (f'const dbPassword = "{pw}";', pw),
+        (f"mysql -u root --password {pw} app", pw),
+        (f"curl -u admin:{pw} https://api.example.com/users", pw),
+        (f"machine api.example.com login bob password {pw}", pw),
+        (f"<user>app</user><password>{pw}</password>", pw),
+        (f"export DB_PASS={pw}", pw), (f"smtp_pass: {pw}", pw),
+        (f"my password is {pw}, why is it rejected?", pw),
+    ):
+        found = Detector().scan(text)
+        assert [f.match for f in found] == [secret], (text, found)
+
+
+def test_random_passwords_are_not_mistaken_for_placeholders():
+    rng, det = random.Random(75), Detector()
+    symbols = string.ascii_letters + string.digits + "!@#$%^&*()[]{}<>?/|~+=_-.:"
+    leaked = 0
+    for _ in range(4000):
+        password = "".join(rng.choice(symbols) for _ in range(rng.randint(10, 18)))
+        leaked += password not in [f.match for f in det.scan(f'password: "{password}"')]
+    assert leaked <= 8, leaked      # 0.2%
+    for password in ("$ecretPass99", "example-prod-9f3k", "Tr(9xk!2ab", "%hunter2222", "P[0rt]al77x", "/Users9/Xk2/pw"):
+        assert [f.match for f in det.scan(f"password: {password}")] == [password]
+
+
+def test_url_passwords_with_reserved_characters_are_redacted():
+    for password in ("p@ss/w0rd", "a:b@c", "x9!#%^*k", "1#6tnTuzOm"):
+        for text in (f"DATABASE_URL=postgres://admin:{password}@db.internal:5432/app", f"redis://:{password}@cache:6379"):
+            assert password not in Engine().inspect(text).redacted, text
+    for text in ("see http://localhost:8080/users/@me", "npm config set registry https://npm.acme.dev:443/@scope/",
+                 "DATABASE_URL=postgres://admin:${DB_PASSWORD}@db:5432/app"):
+        assert Detector().scan(text) == [], text
+
+
+def test_config_without_secrets_is_not_flagged():
+    for text in (
+        "server:\n  host: api.internal.acme.com\n  port: 8080\n  timeout: 30s\nfeature_flags:\n  new_login: true",
+        "PASSWORD_RESET_ENABLED=true\nTOKEN_TTL_SECONDS=3600\nmax_tokens: 128000",
+        "password: ${DB_PASSWORD}", "password = var.db_password", "api_key: <your-api-key-here>",
+        "password: {{ .Values.db.password }}", "DB_PASSWORD=$(cat /run/secrets/db)", 'secret = os.environ["APP_SECRET"]',
+        'password = getpass.getpass("Password: ")', "api_key: Optional[str] = None", "pwd: /home/alice/projects/app",
+        "password: required, min length 8", 'password: "must be at least 8 characters"', "password: ********",
+        "variable \"db_password\" {\n  type = string\n  sensitive = true\n}", "token = tokenizer.next_token(stream)",
+        "env:\n  - name: DB_PASSWORD\n    valueFrom:\n      secretKeyRef:\n        name: db-credentials",
+        "how do I hash a password in Python? my password is not accepted", "secret: my.settings.module",
+        "username, _, password = userinfo.partition(b':')", "secret = AuthenticationString(os.urandom(32))",
+        "password=userinfo.partition(b':')",
+        "low_pass = butter(4, 0.2)", "shadow_pass: ShadowPassSettings", "first_pass = compute_layout(tree)",
+        "curl -u $USER:$PASSWORD https://api.example.com", "curl -u <user>:<password> https://api.example.com",
+        "docker run -u 1000:1000 alpine id", "<password>string</password>", "<token>[A-Za-z0-9]+</token>",
+        "in a machine the login form password field is empty", "<csrf_token>{{ csrf_token }}</csrf_token>",
+    ):
+        assert Detector().scan(text) == [], (text, Detector().scan(text))
 
 
 if __name__ == "__main__":

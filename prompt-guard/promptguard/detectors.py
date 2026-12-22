@@ -177,6 +177,34 @@ def _github_value(value: str) -> str:
     return value
 
 
+# Values that stand for a secret, or describe one, but are not one. Kept strict: a random password often
+# starts with "$" or contains "(", and must not pass for one of these.
+_PLACEHOLDER_RE = re.compile(r"""(?xi)
+      \$\{{1,2} [^{}]* \}{0,2} | \$\( [a-z./] .* | \$[a-z_]+ | (?-i:\$[A-Z][A-Z0-9_]*)   # shell, CI
+    | \{\{ .* | \{[a-z_.]+\} | <[^<>]*> | <[a-z\ _-]+ | %\([a-z_]+\)s? | %[a-z_]+%     # templates
+    | (?:required|optional|undefined|disabled|enabled|redacted|unchanged|nullable|varchar|secretstr|password
+        |placeholder|changeme|your[a-z_-]*|example[a-z_-]*)
+    | ([*x.\u2022-])\1{3,}
+""")
+_CODE_RE = re.compile(r"""(?xi)
+      [a-z_][\w.]* [(\[] (?:.* [)\]])? | [a-z_.]+ [(\[] [a-z_.,\ =]+                   # calls: getpass.getpass(
+    | \[ [a-z_,\ ]* \]?
+    | [a-z_]+ (?: [.\[] [a-z_]+\d? \]? )+                                            # var.db_password
+    | [~.]? (?-i: (?:/Users)? (?:/[a-z][a-z_.-]*\d?){2,} ) /?                         # paths
+    | (?:https?|file)://[^\s@]*
+""")
+
+
+def _is_secret_value(value: str, quoted: bool) -> bool:
+    """False for placeholders, code and descriptions found where a secret would be."""
+    for shown in (value, value.rstrip(").,;")):
+        if _PLACEHOLDER_RE.fullmatch(shown) or not quoted and _CODE_RE.fullmatch(shown):
+            return False
+    # "must be at least 8 characters long" is a message; a passphrase has no such short words
+    words = value.split()
+    return len(words) < 4 or sum(len(w) <= 3 for w in words) < 2
+
+
 def _checked_value(rule: dict, value: str, before: str) -> str:
     """The part of a match that passes the rule's checksum, or "" if it does not."""
     if rule.get("luhn") and not _luhn_ok(value):
@@ -187,6 +215,8 @@ def _checked_value(rule: dict, value: str, before: str) -> str:
         return ""
     if rule.get("iban_checksum"):
         return _iban_prefix(value)
+    if rule.get("assigned_value"):
+        return value if _is_secret_value(value, before.endswith(('"', "'"))) else ""
     if rule.get("github_checksum"):
         return _github_value(value)
     return value

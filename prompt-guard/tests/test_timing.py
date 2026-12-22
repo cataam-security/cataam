@@ -17,6 +17,7 @@ FRAGMENTS = (
     "sk-", "xoxb-", "ghp_", "SG.", "AIza", "AKIA", "eyJ", "eyJaaaaaaaa.", "-----BEGIN ", "+1 ", "(415) ",
     "password", "password=", "password ", "twilio_", "cf_", "cloudflare_api_", "AccountKey=", "&sig=", "GB12 ABCD ",
     "1234 5678 ", "10.0.", "MIIEpAIBAAKCAQEA", "MIIEpAIBAAKCAQEA" * 4 + "\n",
+    "curl -u a ", "machine a login b ", "<password>",
 )
 
 
