@@ -53,6 +53,8 @@ A rule in `rules.json`:
   `"four_digits": true` does the same for rules that need four digits in a row.
 - `"aadhaar_checksum": true` post-validates 12-digit numbers with Verhoeff. One random number in ten
   passes, so an unspaced number introduced as an order, tracking or account id is also ignored.
+- `"github_checksum": true` checks the CRC32 that classic GitHub tokens end in, so made-up examples and
+  mistyped tokens are not reported. Fine-grained tokens (`github_pat_`) have no published check.
 - `"iban_checksum": true` checks the country's length and the mod-97 remainder, and trims a match that
   ran on into the next word.
 - Every rule also runs on text with invisible characters removed and lookalike letters (Cyrillic,

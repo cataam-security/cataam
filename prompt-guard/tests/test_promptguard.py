@@ -6,11 +6,14 @@ import string
 import sys
 import time
 from pathlib import Path
+from zlib import crc32
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+sys.path.insert(1, str(Path(__file__).resolve().parents[1] / "challenge"))
 
-from promptguard.detectors import _IBAN_LENGTHS, _RULES_PATH, Detector, _verhoeff_ok
+from promptguard.detectors import _BASE62, _IBAN_LENGTHS, _RULES_PATH, Detector, _github_ok, _verhoeff_ok
 from promptguard.engine import Engine
+from validators import github_token_make
 
 SAMPLE = (
     "Here's my code, why does deploy fail?\n"
@@ -266,7 +269,7 @@ def test_random_secrets_are_still_caught_by_entropy():
 def test_requires_never_hides_a_match():
     """`requires` and `four_digits` only skip work: without them, every sample gives the same findings."""
     samples = [SAMPLE] + [s for _, s in PROVIDER_SAMPLES] + [
-        "xoxb-1234567890-abcdef", "rk_test_" + "a1" * 12, "AIza" + "b2" * 17 + "c", "ghs_" + "a1" * 18,
+        "xoxb-1234567890-abcdef", "rk_test_" + "a1" * 12, "AIza" + "b2" * 17 + "c", "github_pat_" + "a1" * 18,
         "https://hooks.slack.com/services/T0/B0/xyz", "postgres://admin:hunter22@db/app",
         "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0In0.c2lnbmF0dXJl", "-----BEGIN EC PRIVATE KEY-----", "sk-ant-" + "a1" * 12,
         "Passwd: correcthorse", "client-secret=abcdefgh", "ASIA" + "A1" * 8, "auth_token: abcdefgh1",
@@ -299,6 +302,15 @@ def _aws_key(rng):
     return "AKIA" + "".join(rng.choice(string.ascii_uppercase + string.digits) for _ in range(16))
 
 
+def _github_token(rng, prefix="ghp"):
+    body = "".join(rng.choice(_BASE62) for _ in range(30))
+    number, check = crc32(body.encode()), ""
+    while len(check) < 6:
+        number, digit = divmod(number, 62)
+        check = _BASE62[digit] + check
+    return f"{prefix}_{body}{check}"
+
+
 def _grouped(value, size, sep=" "):
     return sep.join(value[i:i + size] for i in range(0, len(value), size))
 
@@ -316,10 +328,9 @@ def test_keys_typed_in_groups_are_redacted_whole():
             shown = _grouped(_aws_key(rng), size)
             for text in (f"the key {shown} fails", f'key = "{shown}"', f"I used {shown}, then it broke", shown):
                 _assert_whole_match(text, shown, "aws-access-key-id")
-        github = _grouped("ghp_" + "a1B2c3D4" * 4 + "e5F6", size)
-        _assert_whole_match(f"token: {github}", github, "github-token")
-        # these tokens have no fixed length, so a next word of the same size may be redacted too
-        assert github in Detector().scan(f"why does {github} keep failing")[0].match
+        github = _grouped(_github_token(rng), size)
+        for text in (f"token: {github}", f"why does {github} keep failing"):
+            _assert_whole_match(text, github, "github-token")
     dashed = _grouped(_aws_key(rng), 4, "-")
     _assert_whole_match(f"key {dashed} fails", dashed, "aws-access-key-id")
 
@@ -370,7 +381,7 @@ def test_lookalike_letters_do_not_hide_a_secret():
     rng = random.Random(81)
     for secret, rule_id in (
         (_aws_key(rng), "aws-access-key-id"),
-        ("ghp_" + "aEo1" * 9, "github-token"),
+        ("github_pat_" + "aEo1" * 9, "github-token"),
         ("sk-ant-api03-" + "aEoPcX12" * 8, "anthropic-api-key"),
         ("jane.cooper@example.com", "email"),
         ("AAAPZ1234K", "in-pan"),
@@ -520,6 +531,20 @@ def test_public_material_is_not_a_private_key():
     for kind in ("CERTIFICATE", "PUBLIC KEY", "CERTIFICATE REQUEST"):
         f = Detector().scan(f"-----BEGIN {kind}-----\n{body}\n-----END {kind}-----")
         assert [x for x in f if x.rule_id == "private-key-block"] == []
+
+
+def test_github_tokens_are_checked_by_checksum():
+    rng = random.Random(77)
+    # the challenge kit has its own implementation of the scheme
+    assert _github_ok(github_token_make("ghp", "aZ09" * 7 + "bY"))
+    for prefix in ("ghp", "gho", "ghu", "ghs", "ghr"):
+        for _ in range(20):
+            token = _github_token(rng, prefix)
+            _assert_whole_match(f"push fails with {token} today", token, "github-token")
+            wrong = token[:20] + ("a" if token[20] != "a" else "b") + token[21:]
+            assert Detector().scan(f"push fails with {wrong} today") == []
+    pat = "github_pat_" + _random_token(rng, 22).replace("+", "a").replace("/", "b") + "_" + "Zz19" * 14 + "abc"
+    _assert_whole_match(f"token: {pat}", pat, "github-token")
 
 
 if __name__ == "__main__":

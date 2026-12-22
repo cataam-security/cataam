@@ -16,6 +16,7 @@ from bisect import bisect_left, bisect_right
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Iterator, List, Optional, Tuple
+from zlib import crc32
 
 _RULES_PATH = Path(__file__).with_name("rules.json")
 
@@ -153,6 +154,29 @@ def _iban_prefix(value: str) -> str:
     return value[:end] if int(number) % 97 == 1 else ""
 
 
+_BASE62 = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
+_GITHUB_TOKEN_RE = re.compile(r"gh[pousr]_[A-Za-z0-9]{36}")
+
+
+def _github_ok(token: str) -> bool:
+    """The last six characters are the CRC32 of the thirty before them, in base62."""
+    number, digits = crc32(token[4:34].encode()), ""
+    for _ in range(6):
+        number, digit = divmod(number, 62)
+        digits = _BASE62[digit] + digits
+    return token[34:] == digits
+
+
+def _github_value(value: str) -> str:
+    """A classic token is exactly 40 characters. Other lengths and github_pat_ have no known check."""
+    if _GITHUB_TOKEN_RE.match(value):
+        if _github_ok(value[:40]):
+            return value[:40]
+        if len(value) == 40:
+            return ""
+    return value
+
+
 def _checked_value(rule: dict, value: str, before: str) -> str:
     """The part of a match that passes the rule's checksum, or "" if it does not."""
     if rule.get("luhn") and not _luhn_ok(value):
@@ -163,6 +187,8 @@ def _checked_value(rule: dict, value: str, before: str) -> str:
         return ""
     if rule.get("iban_checksum"):
         return _iban_prefix(value)
+    if rule.get("github_checksum"):
+        return _github_value(value)
     return value
 
 
@@ -195,6 +221,8 @@ def _is_harmless_token(text: str, start: int, token: str) -> bool:
     if _HEX_RE.fullmatch(token) or _DIGEST_RE.match(token):
         return True
     if _decode_base64(token[:_MAX_DECODE]):    # readable text, whose content is scanned separately
+        return True
+    if _GITHUB_TOKEN_RE.fullmatch(token):      # reaches here only when its checksum is wrong
         return True
     if _PUBLIC_DATA_RE.search(text[max(0, start - 32):start]):
         return True
