@@ -32,6 +32,17 @@ def test_detects_core_categories():
     assert Detector.max_severity(f) == "CRITICAL"
 
 
+def test_anthropic_key_is_not_labelled_openai():
+    f = Detector().scan("export KEY=sk-ant-api03-" + "abcDEF123_" * 8)
+    assert [x.rule_id for x in f] == ["anthropic-api-key"]
+
+
+def test_keys_ending_in_a_dash_are_matched_whole():
+    for key in ("AIza" + "b2" * 17 + "-", "SG." + "a1" * 11 + "." + "b2" * 21 + "-", "sk-ant-" + "a1" * 12 + "-",
+                "sk-proj-" + "a1" * 12 + "-"):
+        assert [x.match for x in Detector().scan(f"use {key} here")] == [key]
+
+
 def test_reversible_round_trip():
     eng = Engine()
     res = eng.inspect(SAMPLE, destination="chat.openai.com", surface="browser")
