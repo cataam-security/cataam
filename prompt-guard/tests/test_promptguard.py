@@ -8,7 +8,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from promptguard.detectors import _RULES_PATH, Detector, _verhoeff_ok
+from promptguard.detectors import _IBAN_LENGTHS, _RULES_PATH, Detector, _verhoeff_ok
 from promptguard.engine import Engine
 
 SAMPLE = (
@@ -187,6 +187,27 @@ def test_order_and_account_numbers_are_not_aadhaar():
     for text in years + ["1234 5678 9012 3456 7890"]:
         assert [f for f in det.scan(text) if f.rule_id == "in-aadhaar"] == [], text
     assert det.scan(f"KYC for this order needs {n}")[0].rule_id == "in-aadhaar"
+
+
+def _iban(rng, country):
+    body = "".join(rng.choice(string.digits) for _ in range(_IBAN_LENGTHS[country] - 4))
+    number = int("".join(str(int(c, 36)) for c in body + country + "00"))
+    return f"{country}{98 - number % 97:02d}{body}"
+
+
+def test_detects_ibans_and_rejects_bad_checksums():
+    rng, det = random.Random(73), Detector()
+    assert det.scan("pay GB82 WEST 1234 5698 7654 32")[0].rule_id == "iban"   # registry example
+    for country in _IBAN_LENGTHS:
+        iban = _iban(rng, country)
+        spaced = " ".join(iban[i:i + 4] for i in range(0, len(iban), 4))
+        for shown in (iban, spaced):
+            for text in (f"pay {shown}, thanks", f"pay {shown} NOW please"):
+                assert [(f.rule_id, f.match) for f in det.scan(text)] == [("iban", shown)], text
+        wrong = f"{iban[:-1]}{(int(iban[-1]) + 1) % 10}"
+        assert [f for f in det.scan(f"asset tag {wrong}") if f.rule_id == "iban"] == []
+    for text in ("XX82WEST12345698765432", "GB82WEST1234569876543", "AB12 CDEF 3456 GHIJ"):
+        assert [f for f in det.scan(text) if f.rule_id == "iban"] == [], text
 
 
 def _random_token(rng, n):
