@@ -60,6 +60,8 @@ A rule in `rules.json`:
   with `(?i)` also run on words of equal length joined together, which finds a key typed as
   `AKIA IOSF ODNN 7EXA MPLE`. String concatenation, backslash continuations and line breaks inside a key
   are joined in the same way. Base64, hex and percent-encoded text is decoded up to three layers deep. Findings always carry offsets into the original text.
+- `private-key-block` covers the whole key, not only its header, and also bodies of ten or more base64 lines
+  that lost their header.
 - Entropy matches are dropped when the token is made of words (`getUserTokenFromStore`), is a hash or
   UUID, or follows a marker of public data such as `;base64,`, `sha384-`, `integrity=` or `ETag:`.
 - Add a matching assertion in `tests/test_promptguard.py`. PRs that add a real-world secret format

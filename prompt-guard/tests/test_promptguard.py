@@ -489,6 +489,39 @@ def test_arbitrary_input_never_crashes_and_offsets_are_exact():
         assert Engine.restore(res.redacted, res.vault) == text
 
 
+def _pem_body(rng, lines, width=64):
+    return "\n".join(_random_token(rng, width) for _ in range(lines)) + "\n" + _random_token(rng, 30) + "=="
+
+
+def test_private_key_variants_are_redacted_whole():
+    rng = random.Random(76)
+    for kind in ("RSA ", "EC ", "DSA ", "OPENSSH ", "ENCRYPTED ", ""):
+        for lines in (0, 6, 24):
+            body = _pem_body(rng, lines) if lines else _random_token(rng, 60)
+            key = f"-----BEGIN {kind}PRIVATE KEY-----\n{body}\n-----END {kind}PRIVATE KEY-----"
+            for shown in (key, key.replace("\n", "\r\n"), key.replace("\n", "\\n"), key.replace("\n", "\n    ")):
+                _assert_whole_match(f'my key: "{shown}" and it fails', shown, "private-key-block")
+    encrypted = ("-----BEGIN RSA PRIVATE KEY-----\nProc-Type: 4,ENCRYPTED\nDEK-Info: AES-128-CBC,0A1B2C3D\n\n"
+                 f"{_pem_body(rng, 12)}\n-----END RSA PRIVATE KEY-----")
+    _assert_whole_match(f"see\n{encrypted}\nthanks", encrypted, "private-key-block")
+
+
+def test_truncated_and_headerless_private_keys():
+    rng = random.Random(77)
+    body = "\n".join(_random_token(rng, 64) for _ in range(12))
+    truncated = f"-----BEGIN RSA PRIVATE KEY-----\n{body}"
+    _assert_whole_match(f"{truncated}\nThe rest was cut off.", truncated, "private-key-block")
+    f = Detector().scan(f"what is this?\n{body}\nthanks")
+    assert [x.rule_id for x in f] == ["private-key-block"] and f[0].match.strip() == body
+
+
+def test_public_material_is_not_a_private_key():
+    body = _pem_body(random.Random(78), 14)
+    for kind in ("CERTIFICATE", "PUBLIC KEY", "CERTIFICATE REQUEST"):
+        f = Detector().scan(f"-----BEGIN {kind}-----\n{body}\n-----END {kind}-----")
+        assert [x for x in f if x.rule_id == "private-key-block"] == []
+
+
 if __name__ == "__main__":
     for name, fn in list(globals().items()):
         if name.startswith("test_"):
