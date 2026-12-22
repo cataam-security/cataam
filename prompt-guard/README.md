@@ -135,6 +135,7 @@ The highest-leverage contribution is **detection rules**. Add a pattern to [`pro
 
 ```bash
 python3 tests/test_promptguard.py     # run the tests
+python3 tests/test_timing.py          # every rule must scan hostile input quickly
 ```
 
 ---

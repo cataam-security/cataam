@@ -13,10 +13,10 @@
     {"id": "private-key-block", "label": "Private Key (PEM)", "category": "secret", "severity": "CRITICAL", "requires": ["private key"], "pattern": "-----BEGIN (?:RSA |EC |OPENSSH |DSA |PGP )?PRIVATE KEY-----"},
     {"id": "jwt", "label": "JSON Web Token", "category": "secret", "severity": "HIGH", "requires": ["eyj"], "pattern": "\\beyJ[A-Za-z0-9_-]{8,}\\.[A-Za-z0-9_-]{8,}\\.[A-Za-z0-9_-]{8,}\\b"},
     {"id": "slack-webhook", "label": "Slack Webhook URL", "category": "secret", "severity": "HIGH", "requires": ["hooks.slack.com"], "pattern": "https://hooks\\.slack\\.com/services/[A-Za-z0-9/_+-]+"},
-    {"id": "basic-auth-url", "label": "Credentials in URL", "category": "secret", "severity": "HIGH", "requires": ["://"], "pattern": "\\b[a-z][a-z0-9+.-]*://[^/\\s:@]+:[^/\\s:@]+@[^\\s]+"},
+    {"id": "basic-auth-url", "label": "Credentials in URL", "category": "secret", "severity": "HIGH", "requires": ["://"], "pattern": "\\b[a-z][a-z0-9+.-]{0,30}://[^/\\s:@]+:[^/\\s:@]+@[^\\s]+"},
     {"id": "generic-assigned-secret", "label": "Assigned Secret/Token/Password", "category": "secret", "severity": "HIGH", "requires": ["pass", "pwd", "secret", "key", "token"], "pattern": "(?i)\\b(?:password|passwd|pwd|secret|api[_-]?key|access[_-]?token|auth[_-]?token|client[_-]?secret|private[_-]?key)\\b\\s*[=:]\\s*[\"']?([^\\s\"',;]{8,})[\"']?"},
 
-    {"id": "email", "label": "Email Address", "category": "pii", "severity": "MEDIUM", "requires": ["@"], "pattern": "\\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}\\b"},
+    {"id": "email", "label": "Email Address", "category": "pii", "severity": "MEDIUM", "requires": ["@"], "pattern": "(?<![A-Za-z0-9._%+-])[.%+-]*([A-Za-z0-9_][A-Za-z0-9._%+-]*@[A-Za-z0-9.-]+\\.[A-Za-z]{2,})\\b"},
     {"id": "credit-card", "label": "Credit Card Number", "category": "pii", "severity": "HIGH", "four_digits": true, "pattern": "\\b(?:\\d[ -]*?){13,19}\\b", "luhn": true},
     {"id": "in-gstin", "label": "Indian GSTIN", "category": "pii", "severity": "MEDIUM", "four_digits": true, "pattern": "\\b\\d{2}[A-Z]{5}\\d{4}[A-Z][1-9A-Z]Z[0-9A-Z]\\b", "gstin_checksum": true},
     {"id": "in-pan", "label": "Indian PAN", "category": "pii", "severity": "HIGH", "four_digits": true, "pattern": "\\b[A-Z]{3}[PCHFATBLJG][A-Z]\\d{4}[A-Z]\\b"},
