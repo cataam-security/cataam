@@ -115,6 +115,7 @@ def _luhn_ok(digits: str) -> bool:
 
 
 _GSTIN_CHARS = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+_GSTIN_STATE_CODES = {f"{n:02d}" for n in range(1, 39)} | {"97", "99"}
 
 
 def _gstin_ok(s: str) -> bool:
@@ -123,7 +124,8 @@ def _gstin_ok(s: str) -> bool:
         s,
     ):
         return False
-
+    if s[:2] not in _GSTIN_STATE_CODES:
+        return False
     factor = 1
     total = 0
 
@@ -189,6 +191,23 @@ def _iban_ok(value: str) -> bool:
 _ENTROPY_TOKEN_RE = re.compile(r"[A-Za-z0-9+/=_-]{16,}")
 
 
+def _is_base64_data_url_payload(text: str, start: int) -> bool:
+    prefix = text[max(0, start - 256) : start]
+    return bool(re.search(r"(?i)data:[^,\s]*;base64,\s*$", prefix))
+
+
+def _looks_like_camel_case_identifier(token: str) -> bool:
+    if not token.isidentifier():
+        return False
+
+    words = re.findall(
+        r"[A-Z]?[a-z]+|[A-Z]+(?=[A-Z]|$)",
+        token,
+    )
+
+    return len(words) >= 3 and sum(len(word) >= 3 for word in words) >= 3
+
+
 _EXTRA_RULES = [
     {
         "id": "iban",
@@ -205,20 +224,6 @@ _EXTRA_RULES = [
         "severity": "HIGH",
         "pattern": r"\b\d{12}\b",
         "validator": "aadhaar",
-    },
-    {
-        "id": "sendgrid-api-key",
-        "label": "SendGrid API Key",
-        "category": "secret",
-        "severity": "CRITICAL",
-        "pattern": r"\bSG\.[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{16,}\b",
-    },
-    {
-        "id": "twilio-api-key",
-        "label": "Twilio API Key",
-        "category": "secret",
-        "severity": "HIGH",
-        "pattern": r"\bSK[0-9a-fA-F]{32}\b",
     },
 ]
 
@@ -377,7 +382,7 @@ class Detector:
                         "anthropic-api-key",
                         "openai-api-key",
                         "stripe-secret-key",
-                        "twilio-api-key",
+                        "twilio-api-key-sid",
                         "sendgrid-api-key",
                         "aadhaar",
                         "iban",
@@ -423,12 +428,29 @@ class Detector:
                         for f in findings
                         if original_start < f.end and original_end > f.start
                     ]
+                    # Prefer full decoded Aadhaar over shorter raw partial match.
+                    if detail in {"hex", "base64"} and rule["id"] == "aadhaar":
+                        aadhaar_overlaps = [
+                            f for f in overlapping if f.rule_id == "aadhaar"
+                        ]
+
+                        if aadhaar_overlaps and all(
+                            (f.end - f.start) < (original_end - original_start)
+                            for f in aadhaar_overlaps
+                        ):
+                            for old_finding in aadhaar_overlaps:
+                                spans.remove((old_finding.start, old_finding.end))
+                                findings.remove(old_finding)
+
+                            overlapping = [
+                                f for f in overlapping if f.rule_id != "aadhaar"
+                            ]
                     replaceable_specific = {
                         "aws-access-key-id",
                         "anthropic-api-key",
                         "openai-api-key",
                         "stripe-secret-key",
-                        "twilio-api-key",
+                        "twilio-api-key-sid",
                         "sendgrid-api-key",
                         "iban",
                     }
@@ -451,26 +473,6 @@ class Detector:
                         for f in findings
                         if original_start < f.end and original_end > f.start
                     ]
-
-                    # A checksum-valid Aadhaar found after decoding (hex/base64)
-                    # should replace a shorter partial Aadhaar match found in
-                    # the original or compact view.
-                    if detail in {"hex", "base64"} and rule["id"] == "aadhaar":
-                        aadhaar_overlaps = [
-                            f for f in overlapping if f.rule_id == "aadhaar"
-                        ]
-
-                        if aadhaar_overlaps and all(
-                            (f.end - f.start) < (original_end - original_start)
-                            for f in aadhaar_overlaps
-                        ):
-                            for old_finding in aadhaar_overlaps:
-                                spans.remove((old_finding.start, old_finding.end))
-                                findings.remove(old_finding)
-
-                            overlapping = [
-                                f for f in overlapping if f.rule_id != "aadhaar"
-                            ]
 
                     if overlapping or not claim(original_start, original_end):
                         continue
@@ -525,6 +527,10 @@ class Detector:
             for match in _ENTROPY_TOKEN_RE.finditer(text):
 
                 token = match.group(0)
+                if _is_base64_data_url_payload(text, match.start()):
+                    continue
+                if _looks_like_camel_case_identifier(token):
+                    continue
 
                 if len(token) < cfg.get("min_len", 24):
                     continue

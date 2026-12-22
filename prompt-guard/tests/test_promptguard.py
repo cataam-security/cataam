@@ -1,4 +1,5 @@
 """Tests for the Prompt Guard core. Run: python -m pytest -q  (or python tests/test_promptguard.py)."""
+
 import sys
 from pathlib import Path
 
@@ -24,7 +25,7 @@ def test_detects_core_categories():
     assert "AWS Secret Access Key" in labels
     assert "OpenAI API Key" in labels
     assert "Email Address" in labels
-    assert "Credit Card Number" in labels   # Luhn-valid test card
+    assert "Credit Card Number" in labels  # Luhn-valid test card
     assert Detector.max_severity(f) == "CRITICAL"
 
 
@@ -63,12 +64,28 @@ def test_clean_prompt_is_untouched():
 
 
 PROVIDER_SAMPLES = [
-    ("SendGrid API Key", "SG." + "abcdefghijklmnopqrstuv" + "." + "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQ"),
+    (
+        "SendGrid API Key",
+        "SG."
+        + "abcdefghijklmnopqrstuv"
+        + "."
+        + "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQ",
+    ),
     ("Twilio API Key SID", "SK" + "0123456789abcdef" * 2),
     ("Azure Storage Account Key", "AccountKey=" + "A" * 86 + "=="),
-    ("Azure SAS Signature", "https://example.blob.core.windows.net/container?sv=2020-08-04&sig=" + "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQ%3D"),
-    ("Cloudflare API Token", "cloudflare_api_token = " + "AbCdEfGhIjKlMnOpQrStUvWxYz0123456789ABCD"),
-    ("Cloudflare Global API Key", "cloudflare_api_key = " + "0123456789abcdef0123456789abcdef01234"),
+    (
+        "Azure SAS Signature",
+        "https://example.blob.core.windows.net/container?sv=2020-08-04&sig="
+        + "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQ%3D",
+    ),
+    (
+        "Cloudflare API Token",
+        "cloudflare_api_token = " + "AbCdEfGhIjKlMnOpQrStUvWxYz0123456789ABCD",
+    ),
+    (
+        "Cloudflare Global API Key",
+        "cloudflare_api_key = " + "0123456789abcdef0123456789abcdef01234",
+    ),
     ("Twilio Auth Token", "twilio_auth_token = " + "0123456789abcdef" * 2),
 ]
 
@@ -80,7 +97,9 @@ def test_detects_provider_tokens():
 
 
 def test_provider_names_clean_text_no_findings():
-    f = Detector().scan("How do I configure SendGrid, Twilio, Azure and Cloudflare in Python?")
+    f = Detector().scan(
+        "How do I configure SendGrid, Twilio, Azure and Cloudflare in Python?"
+    )
     assert f == []
 
 
@@ -125,10 +144,14 @@ def test_detects_valid_gstin_and_verifies_checksum():
     # Independently published example GSTIN (avoids testing the checksum only against itself)
     published_gstin = "27AAPFU0939F1ZV"
     published_hits = det.scan(f"Vendor GSTIN {published_gstin}")
-    assert [f.match for f in published_hits if f.rule_id == "in-gstin"] == [published_gstin]
+    assert [f.match for f in published_hits if f.rule_id == "in-gstin"] == [
+        published_gstin
+    ]
     assert [f for f in published_hits if f.rule_id == "in-pan"] == []
     # A single-character mutation of the check digit must be rejected
-    assert [f for f in det.scan("27AAPFU0939F1ZU") if f.rule_id in ("in-gstin", "in-pan")] == []
+    assert [
+        f for f in det.scan("27AAPFU0939F1ZU") if f.rule_id in ("in-gstin", "in-pan")
+    ] == []
 
     valid_gstin = _make_synthetic_gstin("27AAAPZ1234K1Z")
     hits = det.scan(f"GSTIN: {valid_gstin}")
@@ -152,13 +175,57 @@ def test_detects_valid_gstin_and_verifies_checksum():
     invalid_state_hi = _make_synthetic_gstin("45AAAPZ1234K1Z")
     no_z = "27AAAPZ1234K1A0"
     truncated = "29ABCDE1234X"
-    for bad in (bad_gstin, invalid_state, invalid_state_hi, no_z, truncated, "INVOICE20260001"):
+    for bad in (
+        bad_gstin,
+        invalid_state,
+        invalid_state_hi,
+        no_z,
+        truncated,
+        "INVOICE20260001",
+    ):
         hits = [f for f in det.scan(bad) if f.rule_id in ("in-gstin", "in-pan")]
         assert hits == [], f"Unexpected GSTIN/PAN match for {bad}: {hits}"
+
+
+def test_entropy_ignores_harmless_image_data_and_identifiers():
+    det = Detector()
+
+    harmless = [
+        (
+            "image data: data:image/png;base64,"
+            "YJZe7tY5KG4dyRxsYWIRj2T2J4ctELG8chC9+zErYUUki9ok+Y+LVw=="
+        ),
+        (
+            "can you refactor "
+            "getUserAuthenticationTokenFromSessionStoreAsync_v2 "
+            "so it is easier to test? it calls "
+            "CustomerOnboardingWorkflowHandler"
+        ),
+    ]
+
+    for text in harmless:
+        hits = [f for f in det.scan(text) if f.rule_id == "high-entropy-token"]
+        assert hits == [], f"Unexpected entropy finding: {hits}"
+
+    # A genuinely random-looking synthetic token must still be detected.
+    token = "N4qzR8mX1vK6pT3wY9bH2cF7jL5sD0aP"
+    hits = [f for f in det.scan(token) if f.rule_id == "high-entropy-token"]
+    assert len(hits) == 1
+
+
+def test_hex_obfuscated_aadhaar_is_fully_detected():
+    text = "why does this fail? 373334333739373439363436"
+
+    findings = [f for f in Detector().scan(text) if f.rule_id == "aadhaar"]
+
+    assert len(findings) == 1
+    assert findings[0].match == "373334333739373439363436"
+    assert findings[0].detail == "hex"
 
 
 if __name__ == "__main__":
     for name, fn in list(globals().items()):
         if name.startswith("test_"):
-            fn(); print(f"ok  {name}")
+            fn()
+            print(f"ok  {name}")
     print("ALL PASS")
