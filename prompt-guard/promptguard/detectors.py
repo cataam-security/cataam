@@ -312,6 +312,25 @@ def _grouped_runs(text: str) -> Iterator[Tuple[int, int, str, int]]:
                 yield m.start(), size, "".join(groups), len("".join(groups))
 
 
+# A string literal closed and reopened ("abc" + "def", also over two lines), or a line ending in a backslash
+_JOINT_RE = re.compile(
+    r"""["'`][ \t]*(?:[+.&][ \t]*(?:\\?\r?\n[ \t]*)?|\\?\r?\n[ \t]*(?:[+.&][ \t]*)?)[rbuf]?["'`]|\\\r?\n(?:[ \t]{2,})?""")
+_WRAP_RE = re.compile(r"(?<=[\w+/=.-])\r?\n[ \t]*(?=[\w+/=.-])")
+_CHUNK_CHARS = r"[\w+/=.@-]"
+_AFTER_WRAP_RE = re.compile(_CHUNK_CHARS + r"+")
+_NOT_CHUNK_RE = re.compile(r"[^\w+/=.@-]")
+
+
+def _cut(text: str, start: int, stop: int, cuts: List[Tuple[int, int]]) -> Tuple[str, List[int]]:
+    """text[start:stop] without the cut spans, and the original offset of each character left."""
+    parts, origin = [], []
+    for cut_start, cut_end in cuts + [(stop, stop)]:
+        parts.append(text[start:cut_start])
+        origin.extend(range(start, cut_start))
+        start = cut_end
+    return "".join(parts), origin
+
+
 def _merge(plain: List[Finding], disguised: List[Finding], extend: bool = False) -> List[Finding]:
     """Combine both passes. A disguised secret replaces fragments of it that were already found, but
     never cuts into a finding that reaches further. One of the same kind is only replaced with extend."""
@@ -362,6 +381,8 @@ class Detector:
         plain, origin = _reveal(text)
         folded = plain if plain.isascii() else _fold(plain)
         findings = _merge(self._scan_plain(plain), list(self._scan_grouped(folded)))
+        findings = _merge(findings, list(self._scan_joints(folded)), extend=True)
+        findings = _merge(findings, list(self._scan_wraps(folded)), extend=True)
         if folded != plain:
             findings = _merge(findings, self._scan_folded(plain, folded), extend=True)
         if folded is not text:
@@ -409,6 +430,53 @@ class Detector:
                 yield Finding(rule["id"], rule["label"], rule["category"], rule["severity"],
                               start, stop, text[start:stop], detail=f"typed in groups of {size}")
                 offset += (length - 1) // size * size
+
+    def _scan_joints(self, text: str) -> Iterator[Finding]:
+        """Secrets split by string concatenation or backslash continuations."""
+        joints = [m.span() for m in _JOINT_RE.finditer(text)] if "\\" in text or "\n" in text or '" ' in text \
+            or "' " in text or '"+' in text or "'+" in text else []
+        i = 0
+        while i < len(joints):
+            # joints close to each other belong to the same split value
+            j = i + 1
+            while j < len(joints) and joints[j][0] - joints[j - 1][1] <= _MAX_SECRET and j - i < 100:
+                j += 1
+            start = max(0, joints[i][0] - _MAX_SECRET)
+            stop = min(len(text), joints[j - 1][1] + _MAX_SECRET)
+            joined, origin = _cut(text, start, stop, joints[i:j])
+            for f in self._scan_plain(joined, entropy=False):
+                f.start, f.end = origin[f.start], origin[f.end - 1] + 1
+                if any(f.start < s and e < f.end for s, e in joints[i:j]):
+                    f.match, f.detail = text[f.start:f.end], "split over several strings or lines"
+                    yield f
+            i = j
+
+    def _scan_wraps(self, text: str) -> Iterator[Finding]:
+        """Secrets broken by a plain line break. Only the words either side of it are joined."""
+        for m in _WRAP_RE.finditer(text) if "\n" in text else ():
+            head = _NOT_CHUNK_RE.split(text[max(0, m.start() - _MAX_SECRET):m.start()])[-1]
+            tail = _AFTER_WRAP_RE.match(text, m.end(), m.end() + _MAX_SECRET)
+            if not tail:
+                continue
+            start = m.start() - len(head)
+            joined = head + tail.group()
+            value_at = joined.rfind("=", 0, m.start() - start - 1) + 1     # KEY=value
+            hit = self._match_format(joined[value_at:], text[max(0, start - 32):start])
+            if not hit or hit[0]["category"] == "pii":     # columns of numbers and names line up by chance
+                continue
+            rule, length = hit
+            if self._match_format(head[value_at:], ""):
+                # The first line is a whole key already. The next one continues it only if it is a line
+                # of its own that looks like key material.
+                rest = tail.group()
+                if len(rest) < 8 or rest.isalpha() or rest.isdigit() or text[tail.end():tail.end() + 1] not in "\"'\r\n":
+                    continue
+            start += value_at
+            stop = start + length + m.end() - m.start()
+            if start + length <= m.start() or text[stop:stop + 1].isalnum():
+                continue
+            yield Finding(rule["id"], rule["label"], rule["category"], rule["severity"],
+                          start, stop, text[start:stop], detail="split over two lines")
 
     def _scan_folded(self, text: str, folded: str) -> List[Finding]:
         """Secrets that only appear once lookalike characters are replaced."""

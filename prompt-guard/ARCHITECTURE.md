@@ -58,7 +58,8 @@ A rule in `rules.json`:
 - Every rule also runs on text with invisible characters removed and lookalike letters (Cyrillic,
   Greek, fullwidth) replaced by ASCII ones. Rules whose pattern does not start
   with `(?i)` also run on words of equal length joined together, which finds a key typed as
-  `AKIA IOSF ODNN 7EXA MPLE`. Findings always carry offsets into the original text.
+  `AKIA IOSF ODNN 7EXA MPLE`. String concatenation, backslash continuations and line breaks inside a key
+  are joined in the same way. Findings always carry offsets into the original text.
 - Entropy matches are dropped when the token is made of words (`getUserTokenFromStore`), is a hash or
   UUID, or follows a marker of public data such as `;base64,`, `sha384-`, `integrity=` or `ETag:`.
 - Add a matching assertion in `tests/test_promptguard.py`. PRs that add a real-world secret format

@@ -402,6 +402,42 @@ def test_other_languages_are_not_flagged():
         assert Detector().scan(text) == [], text
 
 
+def test_secrets_split_over_strings_or_lines_are_redacted_whole():
+    rng = random.Random(80)
+    for _ in range(40):
+        key = _aws_key(rng)
+        a, b, c = key[:5], key[5:13], key[13:]
+        for text, shown in (
+            (f'key = "{a}" + "{b}{c}"', f'{a}" + "{b}{c}'),
+            (f'key = ("{a}"\n       "{b}"\n       "{c}")', f'{a}"\n       "{b}"\n       "{c}'),
+            (f"key = '{a}' +\n  '{b}' +\n  '{c}'", f"{a}' +\n  '{b}' +\n  '{c}"),
+            (f"export KEY={a}\\\n{b}\\\n{c}\nrun", f"{a}\\\n{b}\\\n{c}"),
+            (f"my key is\n{a}{b}\n{c}\nand it fails", f"{a}{b}\n{c}"),
+            (f"KEY={a}{b}\r\n  {c} fails", f"{a}{b}\r\n  {c}"),
+        ):
+            _assert_whole_match(text, shown, "aws-access-key-id")
+    long_key = "sk-ant-api03-" + "aB3_" * 22
+    shown = "\\\n".join(long_key[i:i + 40] for i in range(0, len(long_key), 40))
+    _assert_whole_match(f'token: "{shown}"', shown, "anthropic-api-key")   # each piece alone is long enough to match
+    wrapped = long_key[:60] + "\n" + long_key[60:]
+    _assert_whole_match(f"here:\n{wrapped}\nit fails", wrapped, "anthropic-api-key")
+    alone = "sk-ant-api03-" + "aB3_" * 21 + "aB"
+    _assert_whole_match(f"{alone}\nmain.py line 20 fails", alone, "anthropic-api-key")
+    _assert_whole_match("card 4111 1111\\\n 1111 1111", "4111 1111\\\n 1111 1111", "credit-card")
+    _assert_whole_match('card "4111 1111" + " 1111 1111"', '4111 1111" + " 1111 1111', "credit-card")
+
+
+def test_ordinary_multiline_text_is_not_flagged():
+    for text in (
+        'msg = "could not open " + path + " for reading: " + str(error)',
+        'sql = ("select id, name "\n       "from users "\n       "where id = %s")',
+        "docker run \\\n  --name web \\\n  -p 8080:80 \\\n  nginx:1.25",
+        "12345678\n90123456\n78901234\n56789012",
+        "import asyncio\nimport skimage\nfrom sk-learn\nimport pipeline_training_examples_loader",
+    ):
+        assert Detector().scan(text) == [], text
+
+
 if __name__ == "__main__":
     for name, fn in list(globals().items()):
         if name.startswith("test_"):
