@@ -78,6 +78,23 @@ def _luhn_ok(digits: str) -> bool:
     return checksum % 10 == 0
 
 
+_GSTIN_ALPHABET = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+_GSTIN_STATE_CODES = {f"{n:02d}" for n in range(1, 39)} | {"97", "99"}
+_GSTIN_RE = re.compile(r"\d{2}[A-Z]{5}\d{4}[A-Z][1-9A-Z]Z[0-9A-Z]")
+
+
+def _gstin_ok(value: str) -> bool:
+    if not _GSTIN_RE.fullmatch(value) or value[:2] not in _GSTIN_STATE_CODES:
+        return False
+    factor, total = 1, 0
+    for ch in value[:14]:
+        product = _GSTIN_ALPHABET.index(ch) * factor
+        total += product // 36 + product % 36
+        factor = 2 if factor == 1 else 1
+    expected = _GSTIN_ALPHABET[(36 - total % 36) % 36]
+    return expected == value[14]
+
+
 _ENTROPY_TOKEN_RE = re.compile(r"[A-Za-z0-9+/=_-]{16,}")
 
 
@@ -114,6 +131,8 @@ class Detector:
                 gs = m.start(1) if rx.groups else m.start(0)
                 ge = m.end(1) if rx.groups else m.end(0)
                 if rule.get("luhn") and not _luhn_ok(grp):
+                    continue
+                if rule.get("gstin_checksum") and not _gstin_ok(grp):
                     continue
                 if not claim(gs, ge):
                     continue

@@ -18,9 +18,18 @@
 
     {"id": "email", "label": "Email Address", "category": "pii", "severity": "MEDIUM", "pattern": "\\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}\\b"},
     {"id": "credit-card", "label": "Credit Card Number", "category": "pii", "severity": "HIGH", "pattern": "\\b(?:\\d[ -]*?){13,19}\\b", "luhn": true},
+    {"id": "in-gstin", "label": "Indian GSTIN", "category": "pii", "severity": "MEDIUM", "pattern": "\\b\\d{2}[A-Z]{5}\\d{4}[A-Z][1-9A-Z]Z[0-9A-Z]\\b", "gstin_checksum": true},
+    {"id": "in-pan", "label": "Indian PAN", "category": "pii", "severity": "HIGH", "pattern": "\\b[A-Z]{3}[PCHFATBLJG][A-Z]\\d{4}[A-Z]\\b"},
     {"id": "us-ssn", "label": "US SSN", "category": "pii", "severity": "HIGH", "pattern": "\\b(?!000|666|9\\d\\d)\\d{3}-(?!00)\\d{2}-(?!0000)\\d{4}\\b"},
     {"id": "phone-na", "label": "Phone Number (NANP)", "category": "pii", "severity": "LOW", "pattern": "\\b(?:\\+?1[-.\\s]?)?\\(?[2-9]\\d{2}\\)?[-.\\s]?[2-9]\\d{2}[-.\\s]?\\d{4}\\b"},
     {"id": "ipv4-private", "label": "Private IPv4", "category": "pii", "severity": "LOW", "pattern": "\\b(?:10\\.\\d{1,3}|172\\.(?:1[6-9]|2\\d|3[01])|192\\.168)\\.\\d{1,3}\\.\\d{1,3}\\b"},
+    {"id": "sendgrid-api-key", "label": "SendGrid API Key", "category": "secret", "severity": "CRITICAL", "pattern": "\\bSG\\.[A-Za-z0-9_-]{22}\\.[A-Za-z0-9_-]{43}\\b"},
+    {"id": "twilio-api-key-sid", "label": "Twilio API Key SID", "category": "secret", "severity": "HIGH", "pattern": "\\bSK[0-9a-f]{32}\\b"},
+    {"id": "azure-storage-account-key", "label": "Azure Storage Account Key", "category": "secret", "severity": "CRITICAL", "pattern": "(?i)(?:AccountKey|azure[_-]?storage[_-]?key)\\s*=\\s*([A-Za-z0-9+/]{86}==)"},
+    {"id": "azure-sas-signature", "label": "Azure SAS Signature", "category": "secret", "severity": "HIGH", "pattern": "(?i)[?&]sig=([A-Za-z0-9%+/]{40,}={0,2})"},
+    {"id": "cloudflare-api-token", "label": "Cloudflare API Token", "category": "secret", "severity": "CRITICAL", "pattern": "(?i)(?:cloudflare|cf)[_-]?(?:api[_-]?)?token\\s*[:=]\\s*['\\\"]?([A-Za-z0-9_-]{40})['\\\"]?"},
+    {"id": "cloudflare-global-api-key", "label": "Cloudflare Global API Key", "category": "secret", "severity": "CRITICAL", "pattern": "(?i)(?:cloudflare|cf)[_-]?(?:global[_-]?)?api[_-]?key\\s*[:=]\\s*['\\\"]?([0-9a-f]{37})['\\\"]?"},
+    {"id": "twilio-auth-token", "label": "Twilio Auth Token", "category": "secret", "severity": "CRITICAL", "pattern": "(?i)twilio[_-]?auth[_-]?token\\s*[:=]\\s*['\\\"]?([0-9a-f]{32})['\\\"]?"},
 
     {"id": "high-entropy-token", "label": "High-Entropy String", "category": "secret", "severity": "MEDIUM", "entropy": {"min_len": 24, "threshold": 4.0, "charset": "base64hex"}}
   ]
