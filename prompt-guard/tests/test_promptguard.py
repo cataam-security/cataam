@@ -1,12 +1,14 @@
 """Tests for the Prompt Guard core. Run: python -m pytest -q  (or python tests/test_promptguard.py)."""
+import json
 import random
 import string
 import sys
+import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from promptguard.detectors import Detector
+from promptguard.detectors import _RULES_PATH, Detector
 from promptguard.engine import Engine
 
 SAMPLE = (
@@ -198,6 +200,37 @@ def test_random_secrets_are_still_caught_by_entropy():
     for _ in range(300):
         token = _random_token(rng, rng.choice([40, 48, 64]))
         assert det.scan(f"use {token} to log in"), token
+
+
+def test_requires_never_hides_a_match():
+    """`requires` and `four_digits` only skip work: without them, every sample gives the same findings."""
+    samples = [SAMPLE] + [s for _, s in PROVIDER_SAMPLES] + [
+        "xoxb-1234567890-abcdef", "rk_test_" + "a1" * 12, "AIza" + "b2" * 17 + "c", "ghs_" + "a1" * 18,
+        "https://hooks.slack.com/services/T0/B0/xyz", "postgres://admin:hunter22@db/app",
+        "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0In0.c2lnbmF0dXJl", "-----BEGIN EC PRIVATE KEY-----", "sk-ant-" + "a1" * 12,
+        "Passwd: correcthorse", "client-secret=abcdefgh", "ASIA" + "A1" * 8, "auth_token: abcdefgh1",
+        _make_synthetic_gstin("27AAAPZ1234K1Z"), "AAAPZ1234K", "123-45-6789", "415-555-0132", "4111 1111 1111 1111",
+    ]
+    for rule in json.loads(_RULES_PATH.read_text())["rules"]:
+        shortcuts = {"requires", "four_digits"} & rule.keys()
+        if not shortcuts:
+            continue
+        gated, ungated = Detector([rule]), Detector([{k: v for k, v in rule.items() if k not in shortcuts}])
+        found = 0
+        for text in samples:
+            for shown in (text, text.upper(), text.lower()):
+                expected = [(f.start, f.end) for f in ungated.scan(shown)]
+                assert [(f.start, f.end) for f in gated.scan(shown)] == expected, (rule["id"], shown)
+                found += len(expected)
+        assert found, f"no sample exercises {rule['id']}"
+
+
+def test_many_findings_scan_in_linear_time():
+    text = "\n".join(f"user{i}@example.com" for i in range(40_000))
+    start = time.perf_counter()
+    findings = Detector().scan(text)
+    assert len(findings) == 40_000
+    assert time.perf_counter() - start < 5   # about 20 s when every earlier span was re-checked
 
 
 if __name__ == "__main__":

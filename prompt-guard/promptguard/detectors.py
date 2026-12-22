@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import math
 import re
+from bisect import bisect_right
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import List, Optional
@@ -95,6 +96,7 @@ def _gstin_ok(value: str) -> bool:
     return expected == value[14]
 
 
+_FOUR_DIGITS_RE = re.compile(r"\d{4}")
 _ENTROPY_TOKEN_RE = re.compile(r"[A-Za-z0-9+/=_-]{16,}")
 
 # Words inside a token: "getUserToken_v2" -> get, User, Token, v, 2
@@ -152,16 +154,32 @@ class Detector:
 
     def scan(self, text: str) -> List[Finding]:
         findings: List[Finding] = []
-        spans: List[tuple] = []  # (start, end) already-claimed, to dedupe overlaps
+        starts: List[int] = []   # claimed spans, sorted; they never overlap, so ends are sorted too
+        ends: List[int] = []
+
+        def is_free(s, e):
+            i = bisect_right(starts, s)
+            return not (i and ends[i - 1] > s) and not (i < len(starts) and starts[i] < e)
 
         def claim(s, e):
-            for (cs, ce) in spans:
-                if s < ce and e > cs:
-                    return False
-            spans.append((s, e))
+            if not is_free(s, e):
+                return False
+            i = bisect_right(starts, s)
+            starts.insert(i, s)
+            ends.insert(i, e)
             return True
 
+        lowered = text.lower()
+        has_number = _FOUR_DIGITS_RE.search(text) is not None
         for rule, rx in self.regex_rules:
+            if not has_number and "four_digits" in rule:
+                continue
+            if "requires" in rule:
+                for word in rule["requires"]:
+                    if word in lowered:
+                        break
+                else:
+                    continue
             for m in rx.finditer(text):
                 # if the rule has a capture group, the secret is the group; else the whole match
                 grp = m.group(1) if rx.groups else m.group(0)
@@ -185,14 +203,13 @@ class Detector:
                     del public[0]
                 if public and public[0][0] <= m.start():
                     continue
-                if len(tok) < cfg.get("min_len", 24):
+                if len(tok) < cfg.get("min_len", 24) or not is_free(m.start(), m.end()):
                     continue
                 if _shannon_entropy(tok) < cfg.get("threshold", 4.0):
                     continue
                 if _is_harmless_token(text, m.start(), tok):
                     continue
-                if not claim(m.start(), m.end()):
-                    continue
+                claim(m.start(), m.end())
                 findings.append(Finding(rule["id"], rule["label"], rule["category"],
                                         rule["severity"], m.start(), m.end(), tok,
                                         detail=f"entropy={_shannon_entropy(tok):.2f}"))

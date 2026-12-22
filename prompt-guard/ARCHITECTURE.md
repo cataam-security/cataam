@@ -48,6 +48,9 @@ A rule in `rules.json`:
 - `category` ∈ `secret | pii | code` (drives the control mapping in `controls.json`).
 - A `pattern` with a capture group redacts only the group (e.g. the value in `password=...`).
 - `"luhn": true` post-validates numeric matches (cards). `"gstin_checksum": true` verifies Indian GSTIN state codes and mod-36 check characters. `"entropy": {...}` flags high-entropy tokens.
+- `requires` (optional) lists lowercase strings of which at least one must be in the text for the pattern
+  to match. The rule is skipped without running the regex when none is, so it only affects speed.
+  `"four_digits": true` does the same for rules that need four digits in a row.
 - Entropy matches are dropped when the token is made of words (`getUserTokenFromStore`), is a hash or
   UUID, or follows a marker of public data such as `;base64,`, `sha384-`, `integrity=` or `ETag:`.
 - Add a matching assertion in `tests/test_promptguard.py`. PRs that add a real-world secret format
