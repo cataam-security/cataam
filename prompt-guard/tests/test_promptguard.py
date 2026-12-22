@@ -8,7 +8,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from promptguard.detectors import _RULES_PATH, Detector
+from promptguard.detectors import _RULES_PATH, Detector, _verhoeff_ok
 from promptguard.engine import Engine
 
 SAMPLE = (
@@ -161,6 +161,34 @@ def test_detects_valid_gstin_and_verifies_checksum():
         assert hits == [], f"Unexpected GSTIN/PAN match for {bad}: {hits}"
 
 
+def _aadhaar(rng):
+    """A synthetic number that passes Verhoeff, found by trying each check digit."""
+    body = rng.choice("23456789") + "".join(rng.choice(string.digits) for _ in range(10))
+    return next(body + c for c in string.digits if _verhoeff_ok(body + c))
+
+
+def test_detects_aadhaar_in_every_layout_and_rejects_bad_checksums():
+    rng, det = random.Random(71), Detector()
+    assert _verhoeff_ok("2363") and not _verhoeff_ok("2364")   # the worked example for Verhoeff's scheme
+    for _ in range(200):
+        n = _aadhaar(rng)
+        for shown in (n, f"{n[:4]} {n[4:8]} {n[8:]}", f"{n[:4]}-{n[4:8]}-{n[8:]}"):
+            assert [f.match for f in det.scan(f"my id is {shown}, please check")] == [shown]
+        wrong = n[:-1] + str((int(n[-1]) + rng.randint(1, 9)) % 10)
+        assert det.scan(f"my id is {wrong}, please check") == []
+
+
+def test_order_and_account_numbers_are_not_aadhaar():
+    det, n = Detector(), _aadhaar(random.Random(12))
+    for text in (f"order {n} shipped", f"tracking number: {n}", f"AWS account id {n} in ap-south-1",
+                 f"arn:aws:iam::{n}:role/deploy", f"0{n}", f"{n}7"):
+        assert [f for f in det.scan(text) if f.rule_id == "in-aadhaar"] == [], text
+    years = [f"{a} {b} {c}" for a in range(2000, 2027) for b in range(2000, 2027) for c in (2019, 2024)]
+    for text in years + ["1234 5678 9012 3456 7890"]:
+        assert [f for f in det.scan(text) if f.rule_id == "in-aadhaar"] == [], text
+    assert det.scan(f"KYC for this order needs {n}")[0].rule_id == "in-aadhaar"
+
+
 def _random_token(rng, n):
     return "".join(rng.choice(string.ascii_letters + string.digits + "+/") for _ in range(n))
 
@@ -210,6 +238,7 @@ def test_requires_never_hides_a_match():
         "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0In0.c2lnbmF0dXJl", "-----BEGIN EC PRIVATE KEY-----", "sk-ant-" + "a1" * 12,
         "Passwd: correcthorse", "client-secret=abcdefgh", "ASIA" + "A1" * 8, "auth_token: abcdefgh1",
         _make_synthetic_gstin("27AAAPZ1234K1Z"), "AAAPZ1234K", "123-45-6789", "415-555-0132", "4111 1111 1111 1111",
+        "2341 2341 2346",
     ]
     for rule in json.loads(_RULES_PATH.read_text())["rules"]:
         shortcuts = {"requires", "four_digits"} & rule.keys()

@@ -51,6 +51,8 @@ A rule in `rules.json`:
 - `requires` (optional) lists lowercase strings of which at least one must be in the text for the pattern
   to match. The rule is skipped without running the regex when none is, so it only affects speed.
   `"four_digits": true` does the same for rules that need four digits in a row.
+- `"aadhaar_checksum": true` post-validates 12-digit numbers with Verhoeff. One random number in ten
+  passes, so an unspaced number introduced as an order, tracking or account id is also ignored.
 - Entropy matches are dropped when the token is made of words (`getUserTokenFromStore`), is a hash or
   UUID, or follows a marker of public data such as `;base64,`, `sha384-`, `integrity=` or `ETag:`.
 - Add a matching assertion in `tests/test_promptguard.py`. PRs that add a real-world secret format

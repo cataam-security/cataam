@@ -96,6 +96,32 @@ def _gstin_ok(value: str) -> bool:
     return expected == value[14]
 
 
+# Verhoeff check digit tables: _VERHOEFF_D is multiplication in the dihedral group D5, and row i of
+# _VERHOEFF_P is the digit permutation applied at position i, counted from the right.
+_VERHOEFF_D = ("0123456789", "1234067895", "2340178956", "3401289567", "4012395678",
+               "5987604321", "6598710432", "7659821043", "8765932104", "9876543210")
+_VERHOEFF_P = ("0123456789", "1576283094", "5803796142", "8916043527",
+               "9453126870", "4286573901", "2793806415", "7046913258")
+# An unspaced 12-digit number introduced as one of these is not an Aadhaar number
+_OTHER_ID_RE = re.compile(
+    r"(?i)(?:\b(?:(?:order|invoice|tracking|shipment)(?:\s+(?:id|no|number))?|account\s+(?:id|number))"
+    r"[\s:#=.]*(?:is\s+)?|\barn:aws:[\w:-]*)$")
+
+
+def _verhoeff_ok(number: str) -> bool:
+    check = 0
+    for i, ch in enumerate(reversed(number)):
+        check = int(_VERHOEFF_D[check][int(_VERHOEFF_P[i % 8][int(ch)])])
+    return check == 0
+
+
+def _aadhaar_ok(value: str, before: str) -> bool:
+    digits = re.sub(r"\D", "", value)
+    if not _verhoeff_ok(digits) or re.fullmatch(r"(?:(?:19|20)\d\d[ -]?){3}", value):   # three years
+        return False
+    return digits != value or not _OTHER_ID_RE.search(before)
+
+
 _FOUR_DIGITS_RE = re.compile(r"\d{4}")
 _ENTROPY_TOKEN_RE = re.compile(r"[A-Za-z0-9+/=_-]{16,}")
 
@@ -188,6 +214,8 @@ class Detector:
                 if rule.get("luhn") and not _luhn_ok(grp):
                     continue
                 if rule.get("gstin_checksum") and not _gstin_ok(grp):
+                    continue
+                if rule.get("aadhaar_checksum") and not _aadhaar_ok(grp, text[max(0, gs - 32):gs]):
                     continue
                 if not claim(gs, ge):
                     continue
