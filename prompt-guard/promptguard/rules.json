@@ -2,7 +2,7 @@
   "_comment": "Prompt Guard detection rules. Contributors: add patterns here — no code changes needed. Each rule: id, label, category (secret|pii|code), severity, and either a regex `pattern` or `entropy` config. See ../RULE-PACKS section of ARCHITECTURE.md.",
   "version": "0.1.0",
   "rules": [
-    {"id": "aws-access-key-id", "label": "AWS Access Key ID", "category": "secret", "severity": "CRITICAL", "requires": ["akia", "asia", "agpa", "aida", "aroa", "aipa", "anpa", "anva"], "pattern": "\\b(?:AKIA|ASIA|AGPA|AIDA|AROA|AIPA|ANPA|ANVA)[0-9A-Z]{16}\\b"},
+    {"id": "aws-access-key-id", "label": "AWS Access Key ID", "category": "secret", "severity": "CRITICAL", "requires": ["akia", "asia", "agpa", "aida", "aroa", "aipa", "anpa", "anva"], "pattern": "(?<![A-Za-z0-9])(?:(?:AKIA|ASIA|AGPA|AIDA|AROA|AIPA|ANPA|ANVA)[0-9A-Z]{16}|(?i:akia(?=[a-z]*\\d)|asia(?=[a-z]*\\d[a-z]*\\d))[0-9A-Za-z]{16})(?![A-Za-z0-9])"},
     {"id": "aws-secret-access-key", "label": "AWS Secret Access Key", "category": "secret", "severity": "CRITICAL", "requires": ["aws_secret_access_key"], "pattern": "(?i)aws_secret_access_key\\s*[=:]\\s*[\"']?([A-Za-z0-9/+=]{40})[\"']?"},
     {"id": "github-token", "label": "GitHub Token", "category": "secret", "severity": "CRITICAL", "requires": ["ghp_", "gho_", "ghu_", "ghs_", "ghr_", "github_pat_"], "pattern": "\\b(?:ghp|gho|ghu|ghs|ghr|github_pat)_[A-Za-z0-9_]{36,255}\\b"},
     {"id": "anthropic-api-key", "label": "Anthropic API Key", "category": "secret", "severity": "CRITICAL", "requires": ["sk-ant-"], "pattern": "\\bsk-ant-[A-Za-z0-9_-]{20,}"},

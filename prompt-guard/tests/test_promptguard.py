@@ -294,6 +294,74 @@ def test_many_findings_scan_in_linear_time():
     assert time.perf_counter() - start < 5   # about 20 s when every earlier span was re-checked
 
 
+def _aws_key(rng):
+    return "AKIA" + "".join(rng.choice(string.ascii_uppercase + string.digits) for _ in range(16))
+
+
+def _grouped(value, size, sep=" "):
+    return sep.join(value[i:i + size] for i in range(0, len(value), size))
+
+
+def _assert_whole_match(text, shown, rule_id):
+    found = [(f.rule_id, f.match, text[f.start:f.end]) for f in Detector().scan(text)]
+    assert found == [(rule_id, shown, shown)], (text, found)
+    assert shown not in Engine().inspect(text).redacted
+
+
+def test_keys_typed_in_groups_are_redacted_whole():
+    rng = random.Random(69)
+    for size in range(1, 11):
+        for _ in range(10):
+            shown = _grouped(_aws_key(rng), size)
+            for text in (f"the key {shown} fails", f'key = "{shown}"', f"I used {shown}, then it broke", shown):
+                _assert_whole_match(text, shown, "aws-access-key-id")
+        github = _grouped("ghp_" + "a1B2c3D4" * 4 + "e5F6", size)
+        _assert_whole_match(f"token: {github}", github, "github-token")
+        # these tokens have no fixed length, so a next word of the same size may be redacted too
+        assert github in Detector().scan(f"why does {github} keep failing")[0].match
+    dashed = _grouped(_aws_key(rng), 4, "-")
+    _assert_whole_match(f"key {dashed} fails", dashed, "aws-access-key-id")
+
+
+def test_numbers_that_were_already_spaced_are_found_after_regrouping():
+    rng = random.Random(72)
+    for _ in range(30):
+        aadhaar, iban = _grouped(_aadhaar(rng), 4), _grouped(_iban(rng, "FR"), 4)
+        for value, rule_id in ((aadhaar, "in-aadhaar"), (iban, "iban"), ("4111 1111 1111 1111", "credit-card")):
+            shown = _grouped(value, 4)
+            for text in (f"my id is {shown}, please check", f'token: "{shown}"', f"key = {shown}"):
+                assert any(f.rule_id == rule_id and f.match == shown for f in Detector().scan(text)), text
+    assert Detector().scan("a  b  12  34\n    return  x - 1\n  - 5  - 6  1234  5678") == []
+
+
+def test_invisible_characters_do_not_hide_a_key():
+    rng = random.Random(70)
+    for char in "\u200b\u200c\u200d\u2060\ufeff\u00ad":
+        key = _aws_key(rng)
+        for shown in (char.join(key), key[:7] + char * 3 + key[7:]):
+            _assert_whole_match(f"caf\u00e9 key {shown} fails", shown, "aws-access-key-id")
+
+
+def test_lowercase_aws_key_is_detected():
+    _assert_whole_match("key akiaiosfodnn7example fails", "akiaiosfodnn7example", "aws-access-key-id")
+    assert Detector().scan("the asiapacificoverviewx table") == []
+
+
+def test_aws_key_after_an_underscore_is_detected():
+    _assert_whole_match("rename key_AKIAIOSFODNN7EXAMPLE", "AKIAIOSFODNN7EXAMPLE", "aws-access-key-id")
+
+
+def test_prose_in_equal_length_words_is_not_flagged():
+    rng = random.Random(71)
+    words = "this that with from when what does have been into user data test code file line port null main 2024 8080"
+    for _ in range(500):
+        text = " ".join(rng.choice(words.split()) for _ in range(30))
+        assert [f for f in Detector().scan(text) if "groups" in f.detail] == [], text
+    for text in ("use sk-learn pipeline training examples", "\u0928\u092e\u0938\u094d\u200d\u0924\u0947 world",
+                 "ship it \U0001f468\u200d\U0001f469\u200d\U0001f467 today", "a-b-c-d-e-f-g and 2026-01-02"):
+        assert Detector().scan(text) == [], text
+
+
 if __name__ == "__main__":
     for name, fn in list(globals().items()):
         if name.startswith("test_"):

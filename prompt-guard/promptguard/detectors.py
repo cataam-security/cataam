@@ -9,10 +9,10 @@ from __future__ import annotations
 import json
 import math
 import re
-from bisect import bisect_right
+from bisect import bisect_left, bisect_right
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import List, Optional
+from typing import Iterator, List, Optional, Tuple
 
 _RULES_PATH = Path(__file__).with_name("rules.json")
 
@@ -150,6 +150,19 @@ def _iban_prefix(value: str) -> str:
     return value[:end] if int(number) % 97 == 1 else ""
 
 
+def _checked_value(rule: dict, value: str, before: str) -> str:
+    """The part of a match that passes the rule's checksum, or "" if it does not."""
+    if rule.get("luhn") and not _luhn_ok(value):
+        return ""
+    if rule.get("gstin_checksum") and not _gstin_ok(value):
+        return ""
+    if rule.get("aadhaar_checksum") and not _aadhaar_ok(value, before):
+        return ""
+    if rule.get("iban_checksum"):
+        return _iban_prefix(value)
+    return value
+
+
 _FOUR_DIGITS_RE = re.compile(r"\d{4}")
 _ENTROPY_TOKEN_RE = re.compile(r"[A-Za-z0-9+/=_-]{16,}")
 
@@ -191,6 +204,113 @@ def _is_harmless_token(text: str, start: int, token: str) -> bool:
     return in_words >= 0.7 * size
 
 
+# --- disguised secrets ---
+# Each disguise is undone in a copy of the text and the ordinary rules run on the copy. The match is
+# then mapped back to the original offsets, so what gets redacted is exactly what the user typed.
+
+_INVISIBLE = ("\u00ad\u034f\u061c\u180e\u200b-\u200f\u202a-\u202e\u2060-\u2064\u2066-\u206f"
+              "\ufe00-\ufe0f\ufeff")
+_INVISIBLE_RE = re.compile(f"[{_INVISIBLE}]+")
+_WORDS_RE = re.compile(r"[^\s\"'`=:(\[,>]+")
+_DASHED_RE = re.compile(r"(?<![\w-])\w{2,10}(?:-\w{1,10}){2,}(?![\w-])")
+_MAX_GROUP = 10          # longest group size recognised, as in "AKIA3E97FQ MNWSA1NVTE"
+_MIN_SECRET = 10         # the shortest format, a PAN
+_MAX_SECRET = 200
+# Formats that contain ordinary words or punctuation, so gluing words together could produce them
+_NOT_GROUPED = {"basic-auth-url", "slack-webhook", "private-key-block"}
+_END_CHECK_RE = re.compile(r"(?:\\b|\(\?![^()]*\))$")
+
+
+def _reveal(text: str) -> Tuple[str, Optional[List[int]]]:
+    """Text without invisible characters, and the original offset of each character that is left."""
+    if text.isascii() or not _INVISIBLE_RE.search(text):
+        return text, None
+    parts, origin, last = [], [], 0
+    for m in _INVISIBLE_RE.finditer(text):
+        parts.append(text[last:m.start()])
+        origin.extend(range(last, m.start()))
+        last = m.end()
+    parts.append(text[last:])
+    origin.extend(range(last, len(text)))
+    return "".join(parts), origin
+
+
+def _regrouped_runs(text: str, words: List[Tuple[int, int]]) -> Iterator[Tuple[int, int, str, int]]:
+    """Runs whose groups hold separators of their own: "4111 1111" in fours gives "4111  111 1"."""
+    limit = len(text)
+    for start, _ in words:
+        for size in range(3, _MAX_GROUP + 1):
+            step, stop = size + 1, start + size
+            while stop < limit and text[stop] == " " and stop - start < _MAX_SECRET:
+                stop += step
+            stop = min(stop, limit)
+            if stop - start < 2 * step + 1:
+                continue
+            chunk = text[start:stop]
+            joined = "".join(chunk[k:k + size] for k in range(0, len(chunk), step))
+            if " " in joined or "-" in joined:
+                yield start, size, joined, len(joined) - size
+
+
+def _grouped_runs(text: str) -> Iterator[Tuple[int, int, str, int]]:
+    """(start, group size, joined text, length of the full groups) for words of equal length, one space apart.
+
+    The last group may be shorter, or be followed by punctuation, so up to one group's worth of the
+    word after the run is included.
+    """
+    words = [m.span() for m in _WORDS_RE.finditer(text)]
+    i, count = 0, len(words)
+    while i < count - 1:
+        start, end = words[i]
+        size = end - start
+        next_start, next_end = words[i + 1]
+        if next_start != end + 1 or next_end - next_start != size and size < _MIN_SECRET // 2:
+            i += 1        # the usual case in prose
+            continue
+        j = i
+        if size <= _MAX_GROUP:
+            while j + 1 < count and words[j + 1] == (words[j][1] + 1, words[j][1] + 1 + size) \
+                    and text[words[j][1]] == " ":
+                j += 1
+            stop = words[j][1]
+            tail = ""
+            if j + 1 < count and words[j + 1][0] == stop + 1 and text[stop] == " ":
+                tail = text[stop + 1:min(words[j + 1][1], stop + 1 + size)]
+            if (j - i + 1) * size + len(tail) >= _MIN_SECRET and (j > i or tail):
+                joined = "".join(text[k:k + size] for k in range(start, stop, size + 1))
+                yield start, size, joined + tail, len(joined)
+        i = j + 1
+    if "  " in text or " -" in text or "- " in text:
+        yield from _regrouped_runs(text, words)
+    if "-" in text:
+        for m in _DASHED_RE.finditer(text):
+            groups = m.group().split("-")
+            size = len(groups[0])
+            if len(groups[-1]) <= size and all(len(g) == size for g in groups[:-1]):
+                yield m.start(), size, "".join(groups), len("".join(groups))
+
+
+def _merge(plain: List[Finding], disguised: List[Finding]) -> List[Finding]:
+    """Combine both passes. A disguised secret replaces fragments of it that were already found, but
+    never cuts into a finding that reaches further, or repeats one of the same kind."""
+    if not disguised:
+        return plain
+    plain = sorted(plain, key=lambda f: f.start)
+    starts, ends = [f.start for f in plain], [f.end for f in plain]
+    replaced, kept, end = set(), [], 0
+    for new in sorted(disguised, key=lambda f: (f.start, -f.end)):
+        if new.start < end:
+            continue
+        lo, hi = bisect_right(ends, new.start), bisect_left(starts, new.end)
+        if any(f.rule_id == new.rule_id or f.start < new.start or f.end > new.end
+               or (f.start, f.end) == (new.start, new.end) for f in plain[lo:hi]):
+            continue
+        replaced.update(range(lo, hi))
+        kept.append(new)
+        end = new.end
+    return [f for i, f in enumerate(plain) if i not in replaced] + kept
+
+
 class Detector:
     """Compiled rule set. Construct once, reuse across scans."""
 
@@ -206,7 +326,64 @@ class Detector:
             elif r.get("pattern"):
                 self.regex_rules.append((r, re.compile(r["pattern"])))
 
+        # Formats recognisable without a name in front, for text that had a disguise removed. The check
+        # on what follows is dropped, because the next word can end up touching the secret.
+        self._formats = [r for r, _ in self.regex_rules
+                         if not r["pattern"].startswith("(?i)") and r["severity"] != "LOW"
+                         and r["id"] not in _NOT_GROUPED]
+        bodies = [_END_CHECK_RE.sub("", r["pattern"]) for r in self._formats]
+        self._format_res = [re.compile(b) for b in bodies]
+        self._any_format_re = re.compile("|".join(f"(?:{b})" for b in bodies) or r"(?!)")
+
     def scan(self, text: str) -> List[Finding]:
+        plain, origin = _reveal(text)
+        findings = _merge(self._scan_plain(plain), list(self._scan_grouped(plain)))
+        if origin is not None:
+            for f in findings:
+                f.start, f.end = origin[f.start], origin[f.end - 1] + 1
+                f.match = text[f.start:f.end]
+        findings.sort(key=lambda f: f.start)
+        return findings
+
+    def _match_format(self, text: str, before: str) -> Optional[Tuple[dict, int]]:
+        """The rule whose format text starts with, and where that match ends."""
+        if not self._any_format_re.match(text):
+            return None
+        for rule, rx in zip(self._formats, self._format_res):
+            m = rx.match(text)
+            value = _checked_value(rule, m.group(), before) if m else ""
+            # all-lowercase text is words that happen to line up, as in "sk-learn pipeline training"
+            if value and not re.fullmatch(r"[a-z_-]+", value):
+                return rule, len(value)
+        return None
+
+    def _scan_grouped(self, text: str) -> Iterator[Finding]:
+        """Secrets typed in groups: "AKIA IOSF ODNN 7EXA MPLE", "4111-1111-...", "s k _ l i v e"."""
+        for run_start, size, joined, full in _grouped_runs(text):
+            offset = 0
+            regrouped = " " in joined or "-" in joined     # already tried from every word
+            while len(joined) - offset >= _MIN_SECRET:
+                start = run_start + offset // size * (size + 1)
+                before = text[max(0, start - 32):start]
+                # A format of open length also swallows part of the next word: then try without it
+                for end in (len(joined), full):
+                    hit = self._match_format(joined[offset:min(end, offset + _MAX_SECRET)], before)
+                    if not hit or hit[1] <= size:
+                        hit = None
+                        break
+                    stop = start + hit[1] + (hit[1] - 1) // size
+                    if not text[stop:stop + 1].isalnum():
+                        break
+                    hit = None
+                offset = len(joined) if regrouped else offset + size
+                if not hit:
+                    continue
+                rule, length = hit
+                yield Finding(rule["id"], rule["label"], rule["category"], rule["severity"],
+                              start, stop, text[start:stop], detail=f"typed in groups of {size}")
+                offset += (length - 1) // size * size
+
+    def _scan_plain(self, text: str) -> List[Finding]:
         findings: List[Finding] = []
         starts: List[int] = []   # claimed spans, sorted; they never overlap, so ends are sorted too
         ends: List[int] = []
@@ -239,17 +416,10 @@ class Detector:
                 grp = m.group(1) if rx.groups else m.group(0)
                 gs = m.start(1) if rx.groups else m.start(0)
                 ge = m.end(1) if rx.groups else m.end(0)
-                if rule.get("luhn") and not _luhn_ok(grp):
+                grp = _checked_value(rule, grp, text[max(0, gs - 32):gs])
+                if not grp:
                     continue
-                if rule.get("gstin_checksum") and not _gstin_ok(grp):
-                    continue
-                if rule.get("aadhaar_checksum") and not _aadhaar_ok(grp, text[max(0, gs - 32):gs]):
-                    continue
-                if rule.get("iban_checksum"):
-                    grp = _iban_prefix(grp)
-                    if not grp:
-                        continue
-                    ge = gs + len(grp)
+                ge = gs + len(grp)
                 if not claim(gs, ge):
                     continue
                 findings.append(Finding(rule["id"], rule["label"], rule["category"],
@@ -275,7 +445,6 @@ class Detector:
                                         rule["severity"], m.start(), m.end(), tok,
                                         detail=f"entropy={_shannon_entropy(tok):.2f}"))
 
-        findings.sort(key=lambda f: f.start)
         return findings
 
     @staticmethod
