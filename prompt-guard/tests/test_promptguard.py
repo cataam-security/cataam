@@ -11,7 +11,7 @@ from zlib import crc32
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(1, str(Path(__file__).resolve().parents[1] / "challenge"))
 
-from promptguard.detectors import _BASE62, _IBAN_LENGTHS, _RULES_PATH, Detector, _github_ok, _verhoeff_ok
+from promptguard.detectors import _BASE62, _IBAN_LENGTHS, _RULES_PATH, Detector, _github_ok, _luhn_ok, _verhoeff_ok
 from promptguard.engine import Engine
 from validators import github_token_make
 
@@ -618,6 +618,36 @@ def test_config_without_secrets_is_not_flagged():
         "in a machine the login form password field is empty", "<csrf_token>{{ csrf_token }}</csrf_token>",
     ):
         assert Detector().scan(text) == [], (text, Detector().scan(text))
+
+
+def _card(rng, prefix, length):
+    body = prefix + "".join(rng.choice(string.digits) for _ in range(length - len(prefix) - 1))
+    return next(body + c for c in string.digits if _luhn_ok(body + c))
+
+
+def test_cards_are_found_in_the_layouts_they_are_printed_in():
+    rng = random.Random(16)
+    for prefix, length in (("4", 16), ("51", 16), ("2221", 16), ("6011", 16), ("3530", 16), ("37", 15), ("36", 14), ("4", 13)):
+        for _ in range(10):
+            n = _card(rng, prefix, length)
+            layouts = [n] + ([_grouped(n, 4), _grouped(n, 4, "-")] if length == 16 else [])
+            if length == 15:
+                layouts.append(f"{n[:4]} {n[4:10]} {n[10:]}")
+            for shown in layouts:
+                for text in (f"paid with {shown}, expired", f"card {shown} 12/27 123", f"order 77 was paid by {shown}"):
+                    assert [f.match for f in Detector().scan(text)] == [shown], text
+
+
+def test_other_long_numbers_and_file_names_are_not_personal_data():
+    rng = random.Random(17)
+    for _ in range(500):
+        years = " ".join(str(rng.randint(1990, 2029)) for _ in range(4))
+        snowflake = str(rng.randint(10**17, 10**18 - 1))
+        for text in (f"compare {years} sales", f"message id {snowflake} not found", f"values 0.{snowflake[:16]} and 1"):
+            assert [f for f in Detector().scan(text) if f.rule_id == "credit-card"] == [], text
+    for text in ("icons are at assets/logo@2x.png and logo@3x.webp", "git clone git@github.com:acme/widgets.git"):
+        assert Detector().scan(text) == [], text
+    assert [f.match for f in Detector().scan("mail digit@github.com or it@acme.co.uk")] == ["digit@github.com", "it@acme.co.uk"]
 
 
 if __name__ == "__main__":

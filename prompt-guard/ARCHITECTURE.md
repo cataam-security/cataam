@@ -48,6 +48,8 @@ A rule in `rules.json`:
 - `category` ∈ `secret | pii | code` (drives the control mapping in `controls.json`).
 - A `pattern` with a capture group redacts only the group (e.g. the value in `password=...`).
 - `"luhn": true` post-validates numeric matches (cards). `"gstin_checksum": true` verifies Indian GSTIN state codes and mod-36 check characters. `"entropy": {...}` flags high-entropy tokens.
+- Cards must also start with a card-network prefix and use a printed layout, which rules out most other long
+  numbers. One random number in ten passes Luhn.
 - `requires` (optional) lists lowercase strings of which at least one must be in the text for the pattern
   to match. The rule is skipped without running the regex when none is, so it only affects speed.
   `"four_digits": true` does the same for rules that need four digits in a row.
