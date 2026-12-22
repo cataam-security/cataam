@@ -10,6 +10,8 @@ import json
 import math
 import re
 import unicodedata
+from base64 import b64decode
+from binascii import unhexlify
 from bisect import bisect_left, bisect_right
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -192,6 +194,8 @@ def _is_harmless_token(text: str, start: int, token: str) -> bool:
     """True for long tokens that look random but are identifiers, hashes or embedded data."""
     if _HEX_RE.fullmatch(token) or _DIGEST_RE.match(token):
         return True
+    if _decode_base64(token[:_MAX_DECODE]):    # readable text, whose content is scanned separately
+        return True
     if _PUBLIC_DATA_RE.search(text[max(0, start - 32):start]):
         return True
     if _PARTS_RE.fullmatch(token) or _POD_RE.fullmatch(token):
@@ -331,9 +335,52 @@ def _cut(text: str, start: int, stop: int, cuts: List[Tuple[int, int]]) -> Tuple
     return "".join(parts), origin
 
 
+_BASE64_RE = re.compile(r"[A-Za-z0-9+/_-]{13,}={0,2}")
+_PATH_PART_RE = re.compile(r"[^/]{13,}")
+_HEX_TEXT_RE = re.compile(r"(?<![0-9A-Za-z])(?:0x)?((?:[0-9a-fA-F]{2}){10,})(?![0-9A-Za-z])")
+_PRINTABLE_RE = re.compile(rb"[\t\r\n -~]*")
+_PERCENT_RE = re.compile(r"%[2-7][0-9A-Fa-f]")
+_MAX_DECODE = 65_536     # characters decoded per token
+_MAX_DECODE_DEPTH = 3    # base64 inside base64 inside base64
+
+
+def _printable(data: bytes) -> str:
+    """data as text, or "" when it is binary, as images, hashes and compressed data are."""
+    return data.decode("ascii") if _PRINTABLE_RE.fullmatch(data) else ""
+
+
+def _decode_base64(token: str) -> str:
+    if not token.isascii():
+        return ""
+    token = token.rstrip("=").replace("-", "+").replace("_", "/")
+    token = token[:len(token) - 1] if len(token) % 4 == 1 else token
+    if "=" in token:                               # KEY=value, not base64
+        return ""
+    token += "=" * (-len(token) % 4)
+    # the first 12 bytes reject nearly all binary data cheaply
+    return _printable(b64decode(token)) if _printable(b64decode(token[:16])) else ""
+
+
+def _encoded_tokens(text: str) -> Iterator[Tuple[int, int, str, int, int]]:
+    """(start, end, decoded text, n, m): every n decoded characters came from m encoded ones."""
+    for m in _BASE64_RE.finditer(text):
+        # "/" is also a base64 character, so when a path does not decode, try each part of it
+        parts = _PATH_PART_RE.finditer(text, m.start(), m.end()) if "/" in m.group() else ()
+        for part in (m, *parts):
+            decoded = _decode_base64(part.group()[:_MAX_DECODE])
+            if decoded:
+                yield part.start(), part.end(), decoded, 3, 4
+                break
+    for m in _HEX_TEXT_RE.finditer(text):
+        if _printable(unhexlify(m.group(1)[:16])):
+            decoded = _printable(unhexlify(m.group(1)[:_MAX_DECODE]))
+            if decoded:
+                yield m.start(1), m.end(1), decoded, 1, 2
+
+
 def _merge(plain: List[Finding], disguised: List[Finding], extend: bool = False) -> List[Finding]:
     """Combine both passes. A disguised secret replaces fragments of it that were already found, but
-    never cuts into a finding that reaches further. One of the same kind is only replaced with extend."""
+    never cuts into a finding that reaches further. One of the same kind or size is only replaced with extend."""
     if not disguised:
         return plain
     plain = sorted(plain, key=lambda f: f.start)
@@ -343,8 +390,9 @@ def _merge(plain: List[Finding], disguised: List[Finding], extend: bool = False)
         if new.start < end:
             continue
         lo, hi = bisect_right(ends, new.start), bisect_left(starts, new.end)
-        if any((f.rule_id == new.rule_id and not extend) or f.start < new.start or f.end > new.end
-               or (f.start, f.end) == (new.start, new.end) for f in plain[lo:hi]):
+        found = plain[lo:hi]
+        if any(f.start < new.start or f.end > new.end for f in found) or not extend and any(
+                f.rule_id == new.rule_id or (f.start, f.end) == (new.start, new.end) for f in found):
             continue
         replaced.update(range(lo, hi))
         kept.append(new)
@@ -383,6 +431,7 @@ class Detector:
         findings = _merge(self._scan_plain(plain), list(self._scan_grouped(folded)))
         findings = _merge(findings, list(self._scan_joints(folded)), extend=True)
         findings = _merge(findings, list(self._scan_wraps(folded)), extend=True)
+        findings = _merge(findings, list(self._scan_encoded(folded)), extend=True)
         if folded != plain:
             findings = _merge(findings, self._scan_folded(plain, folded), extend=True)
         if folded is not text:
@@ -477,6 +526,30 @@ class Detector:
                 continue
             yield Finding(rule["id"], rule["label"], rule["category"], rule["severity"],
                           start, stop, text[start:stop], detail="split over two lines")
+
+    def _scan_encoded(self, text: str, depth: int = 1) -> Iterator[Finding]:
+        """Secrets written in base64, hex or percent-encoding."""
+        for start, end, decoded, n, m in _encoded_tokens(text):
+            inner = self._scan_plain(decoded, entropy=False)
+            if depth < _MAX_DECODE_DEPTH:
+                inner = _merge(inner, list(self._scan_encoded(decoded, depth + 1)), extend=True)
+            for f in inner:
+                f.start, f.end = start + f.start // n * m, min(end, start - (-f.end // n) * m)
+                f.match, f.detail = text[f.start:f.end], "base64" if n == 3 else "hex"
+                yield f
+        if "%" in text and _PERCENT_RE.search(text):
+            parts, origin, last = [], [], 0
+            for m in _PERCENT_RE.finditer(text):
+                parts += text[last:m.start()], chr(int(m.group()[1:], 16))
+                origin.extend(range(last, m.start() + 1))
+                last = m.end()
+            parts.append(text[last:])
+            origin.extend(range(last, len(text) + 1))
+            for f in self._scan_plain("".join(parts), entropy=False):
+                start, end = origin[f.start], origin[f.end]
+                if end - start != f.end - f.start:
+                    f.start, f.end, f.match, f.detail = start, end, text[start:end], "percent-encoded"
+                    yield f
 
     def _scan_folded(self, text: str, folded: str) -> List[Finding]:
         """Secrets that only appear once lookalike characters are replaced."""

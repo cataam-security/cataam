@@ -1,4 +1,5 @@
 """Tests for the Prompt Guard core. Run: python -m pytest -q  (or python tests/test_promptguard.py)."""
+import base64
 import json
 import random
 import string
@@ -436,6 +437,56 @@ def test_ordinary_multiline_text_is_not_flagged():
         "import asyncio\nimport skimage\nfrom sk-learn\nimport pipeline_training_examples_loader",
     ):
         assert Detector().scan(text) == [], text
+
+
+def _b64(text):
+    return base64.b64encode(text.encode()).decode()
+
+
+def test_encoded_secrets_are_redacted_whole():
+    rng = random.Random(70)
+    for _ in range(40):
+        for secret, rule_id in ((_aws_key(rng), "aws-access-key-id"), ("sk_live_" + "a1B2" * 6, "stripe-secret-key"),
+                                (f"jo{rng.randint(10, 99)}@example.com", "email"), (_aadhaar(rng), "in-aadhaar"), ("AAAPZ1234K", "in-pan")):
+            percent = "".join(f"%{ord(c):02X}" if i % 2 else c for i, c in enumerate(secret))
+            for shown in (_b64(secret), _b64(_b64(secret)), secret.encode().hex(), percent, _b64(secret).rstrip("=")):
+                for text in (f"why does this fail? {shown}", f'key="{shown}"', f"id {shown}, please"):
+                    found = Detector().scan(text)
+                    assert [f.rule_id for f in found] == [rule_id], (text, found)
+                    assert found[0].match.rstrip("=") == shown.rstrip("="), (text, found)
+
+
+def test_only_the_secret_inside_an_encoded_text_is_redacted():
+    text = "log " + _b64("the user wrote to jane@example.com about the refund on Monday") + " end"
+    res = Engine().inspect(text)
+    assert _b64("the user wrote ")[:20] in res.redacted
+    assert _b64("jane@example.com")[4:16] not in res.redacted
+    assert Engine.restore(res.redacted, res.vault) == text
+
+
+def test_encoded_data_without_secrets_is_not_flagged():
+    rng = random.Random(7)
+    for _ in range(200):
+        blob = bytes(rng.randrange(256) for _ in range(60))
+        for text in (f"data:image/png;base64,{base64.b64encode(blob).decode()}", f"sha256:{blob[:32].hex()}",
+                     f"commit {blob[:20].hex()}", "see " + _b64("nothing secret here, just a note to self"),
+                     "https://example.com/search?q=how%20to%20rotate%20a%20key&lang=en", "50% of 100%25 is fine"):
+            assert Detector().scan(text) == [], text
+
+
+def test_arbitrary_input_never_crashes_and_offsets_are_exact():
+    rng = random.Random(1)
+    pieces = ["=", "==", "%4", "%41", "\\\n", '" + "', "\n", " ", "-", "_", "/", "+", ".", "@", "AKIA", "sk-", "eyJ", "GB82",
+              "\u200b", "\u0430", "\uff21", "\u00e9", "\U0001f600", "password", "KEY=", "a1", "Zz9", "0x", "4111", "QUtJQQ", "://"]
+    engine = Engine()
+    for _ in range(4000):
+        text = "".join(rng.choice(pieces) for _ in range(rng.randint(1, 60)))
+        res = engine.inspect(text)
+        end = 0
+        for f in res.findings:
+            assert end <= f.start < f.end <= len(text) and f.match == text[f.start:f.end], (text, f)
+            end = f.end
+        assert Engine.restore(res.redacted, res.vault) == text
 
 
 if __name__ == "__main__":
