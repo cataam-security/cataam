@@ -97,6 +97,43 @@ def _gstin_ok(value: str) -> bool:
 
 _ENTROPY_TOKEN_RE = re.compile(r"[A-Za-z0-9+/=_-]{16,}")
 
+# Words inside a token: "getUserToken_v2" -> get, User, Token, v, 2
+_DIGIT_RE = re.compile(r"\d")
+_SYMBOL_RE = re.compile(r"[+/=_-]")
+_WORD_RE = re.compile(r"[A-Z]?[a-z]+|[A-Z]+")
+_VOWEL_RE = re.compile(r"[aeiouyAEIOUY]")
+_CONSONANTS_RE = re.compile(r"(?i)[b-df-hj-np-tv-xz]{5}")
+# Paths and names with version numbers: "x86_64-linux-gnu", "load_pem_x509_certificate"
+_PART = r"(?:[A-Z]?[a-z]+\d*|[A-Z]+\d*|\d{1,8}[a-z]?|[a-z]\d+[a-z]{0,3}|[0-9a-f]{40})"
+_PARTS_RE = re.compile(rf"[/_-]*{_PART}(?:[/_-]+{_PART}){{2,}}[/_-]*")
+_HEX_RE = re.compile(r"(?:\w+=)?[0-9a-fA-F-]+")         # also trace_id=4bf92f35...
+_POD_RE = re.compile(r"[a-z][a-z0-9-]*-[b-df-hj-np-tv-z2456789]{8,10}-[b-df-hj-np-tv-z2456789]{5}")   # Kubernetes
+_DIGEST_RE = re.compile(r"(?i)(?:sha(?:1|224|256|384|512)|md5)[-:=]")
+# What comes just before a token that is public data rather than a credential
+_PUBLIC_DATA_RE = re.compile(
+    r"(?i)(?:;base64,|\b(?:etag|digest|checksum|fingerprint|integrity|sha\d{1,3}|md5)\b"
+    r"[\"']?\s*(?:is|of|[:=-])?\s*(?:W/)?[\"']?|\b(?:ssh-(?:rsa|ed25519)|ecdsa-sha2-\w+)\s+)$")
+_PUBLIC_PEM_RE = re.compile(
+    r"-----BEGIN (?:(?:TRUSTED |NEW )?CERTIFICATE(?: REQUEST)?|(?:RSA |PGP )?PUBLIC KEY(?: BLOCK)?|X509 CRL)-----"
+    r"[A-Za-z0-9+/=\s\\]*")
+
+
+def _is_harmless_token(text: str, start: int, token: str) -> bool:
+    """True for long tokens that look random but are identifiers, hashes or embedded data."""
+    if _HEX_RE.fullmatch(token) or _DIGEST_RE.match(token):
+        return True
+    if _PUBLIC_DATA_RE.search(text[max(0, start - 32):start]):
+        return True
+    if _PARTS_RE.fullmatch(token) or _POD_RE.fullmatch(token):
+        return True
+    # Names are mostly pronounceable words and hold few digits; random keys are neither
+    size = len(token) - len(_SYMBOL_RE.findall(token))
+    if len(_DIGIT_RE.findall(token)) > 0.1 * size:
+        return False
+    in_words = sum(len(w) for w in _WORD_RE.findall(token)
+                   if len(w) >= 3 and _VOWEL_RE.search(w) and not _CONSONANTS_RE.search(w))
+    return in_words >= 0.7 * size
+
 
 class Detector:
     """Compiled rule set. Construct once, reuse across scans."""
@@ -141,11 +178,18 @@ class Detector:
 
         for rule in self.entropy_rules:
             cfg = rule["entropy"]
+            public = [m.span() for m in _PUBLIC_PEM_RE.finditer(text)] if "-----BEGIN " in text else []
             for m in _ENTROPY_TOKEN_RE.finditer(text):
                 tok = m.group(0)
+                while public and public[0][1] <= m.start():
+                    del public[0]
+                if public and public[0][0] <= m.start():
+                    continue
                 if len(tok) < cfg.get("min_len", 24):
                     continue
                 if _shannon_entropy(tok) < cfg.get("threshold", 4.0):
+                    continue
+                if _is_harmless_token(text, m.start(), tok):
                     continue
                 if not claim(m.start(), m.end()):
                     continue

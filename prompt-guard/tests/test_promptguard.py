@@ -1,4 +1,6 @@
 """Tests for the Prompt Guard core. Run: python -m pytest -q  (or python tests/test_promptguard.py)."""
+import random
+import string
 import sys
 from pathlib import Path
 
@@ -155,6 +157,47 @@ def test_detects_valid_gstin_and_verifies_checksum():
     for bad in (bad_gstin, invalid_state, invalid_state_hi, no_z, truncated, "INVOICE20260001"):
         hits = [f for f in det.scan(bad) if f.rule_id in ("in-gstin", "in-pan")]
         assert hits == [], f"Unexpected GSTIN/PAN match for {bad}: {hits}"
+
+
+def _random_token(rng, n):
+    return "".join(rng.choice(string.ascii_letters + string.digits + "+/") for _ in range(n))
+
+
+def test_identifiers_hashes_and_embedded_data_are_not_flagged():
+    blob = _random_token(random.Random(78), 88)
+    for text in (
+        "refactor getUserAuthenticationTokenFromSessionStoreAsync_v2 please",
+        "why is AbstractSingletonProxyFactoryBeanImplementation a singleton?",
+        "why is /usr/lib/x86_64-linux-gnu/python3 missing, and what is load_pem_x509_certificates?",
+        "rename max_concurrent_background_reindex_operations_per_shard",
+        f"image data: data:image/png;base64,{blob}",
+        f'<script integrity="sha384-{blob[:64]}"></script>',
+        f'the response had ETag: "{blob[:43]}="',
+        "commit 3f786850e387550fdab836ed7e6dc881de23001b broke the build",
+        "trace_id=4bf92f3577b34da6a3ce929d0e0e4736 took 120ms, pod web-deployment-7d9c6b8f5d-x2k4p restarted",
+        "request 9b2f1c4e-8a7d-4c3b-9e1f-2a6d5c8b7e90 timed out",
+        "sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    ):
+        assert Detector().scan(text) == [], text
+
+
+def test_public_certificates_and_keys_are_not_flagged():
+    rng = random.Random(79)
+    body = "\n".join(_random_token(rng, 64) for _ in range(12))
+    for kind in ("CERTIFICATE", "CERTIFICATE REQUEST", "PUBLIC KEY", "RSA PUBLIC KEY"):
+        block = f"-----BEGIN {kind}-----\n{body}\n-----END {kind}-----"
+        assert Detector().scan(f"is this valid?\n{block}\nthanks") == []
+        # a secret after the block is still found
+        assert Detector().scan(f"{block}\nuse {_random_token(rng, 48)} to log in")
+    assert Detector().scan(f"ssh-ed25519 {_random_token(rng, 68)} me@laptop") == []
+
+
+def test_random_secrets_are_still_caught_by_entropy():
+    rng = random.Random(78)
+    det = Detector()
+    for _ in range(300):
+        token = _random_token(rng, rng.choice([40, 48, 64]))
+        assert det.scan(f"use {token} to log in"), token
 
 
 if __name__ == "__main__":
