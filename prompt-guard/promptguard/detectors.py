@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import math
 import re
+import unicodedata
 from bisect import bisect_left, bisect_right
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -221,6 +222,27 @@ _NOT_GROUPED = {"basic-auth-url", "slack-webhook", "private-key-block"}
 _END_CHECK_RE = re.compile(r"(?:\\b|\(\?![^()]*\))$")
 
 
+# Cyrillic, Greek and Latin letters that are drawn like an ASCII one. Fullwidth and mathematical letters
+# need no entry: compatibility normalisation (NFKC) already maps them.
+_LOOKALIKES = dict(zip(
+    "\u0430\u0435\u043e\u0440\u0441\u0445\u0443\u0456\u0458\u0455\u0501\u051b\u051d\u04bb\u04cf"
+    "\u0410\u0412\u0415\u041a\u041c\u041d\u041e\u0420\u0421\u0422\u0425\u0423\u0406\u0408\u0405\u0417\u050c\u051a\u051c"
+    "\u0391\u0392\u0395\u0396\u0397\u0399\u039a\u039c\u039d\u039f\u03a1\u03a4\u03a5\u03a7"
+    "\u03b1\u03bf\u03bd\u03c1\u03b9\u03ba\u03f2\u03f3\u0131\u0261\u2010\u2011\u2012\u2013\u2212",
+    "aeopcxyijsdqwhl" "ABEKMHOPCTXYIJS3GQW" "ABEZHIKMNOPTYX" "aovpikcjig-----"))
+
+
+def _fold(text: str) -> str:
+    """Text with lookalike characters replaced by the ASCII ones they imitate. Same length."""
+    table = {}
+    for char in set(text):
+        if not char.isascii():
+            plain = _LOOKALIKES.get(char) or unicodedata.normalize("NFKC", char)
+            if len(plain) == 1 and plain.isascii():
+                table[ord(char)] = plain
+    return text.translate(table) if table else text
+
+
 def _reveal(text: str) -> Tuple[str, Optional[List[int]]]:
     """Text without invisible characters, and the original offset of each character that is left."""
     if text.isascii() or not _INVISIBLE_RE.search(text):
@@ -290,9 +312,9 @@ def _grouped_runs(text: str) -> Iterator[Tuple[int, int, str, int]]:
                 yield m.start(), size, "".join(groups), len("".join(groups))
 
 
-def _merge(plain: List[Finding], disguised: List[Finding]) -> List[Finding]:
+def _merge(plain: List[Finding], disguised: List[Finding], extend: bool = False) -> List[Finding]:
     """Combine both passes. A disguised secret replaces fragments of it that were already found, but
-    never cuts into a finding that reaches further, or repeats one of the same kind."""
+    never cuts into a finding that reaches further. One of the same kind is only replaced with extend."""
     if not disguised:
         return plain
     plain = sorted(plain, key=lambda f: f.start)
@@ -302,7 +324,7 @@ def _merge(plain: List[Finding], disguised: List[Finding]) -> List[Finding]:
         if new.start < end:
             continue
         lo, hi = bisect_right(ends, new.start), bisect_left(starts, new.end)
-        if any(f.rule_id == new.rule_id or f.start < new.start or f.end > new.end
+        if any((f.rule_id == new.rule_id and not extend) or f.start < new.start or f.end > new.end
                or (f.start, f.end) == (new.start, new.end) for f in plain[lo:hi]):
             continue
         replaced.update(range(lo, hi))
@@ -324,7 +346,8 @@ class Detector:
             if r.get("entropy"):
                 self.entropy_rules.append(r)
             elif r.get("pattern"):
-                self.regex_rules.append((r, re.compile(r["pattern"])))
+                # ASCII word boundaries, so that a key right after Chinese or Hindi text is found
+                self.regex_rules.append((r, re.compile(r["pattern"].replace(r"\b", r"(?a:\b)"))))
 
         # Formats recognisable without a name in front, for text that had a disguise removed. The check
         # on what follows is dropped, because the next word can end up touching the secret.
@@ -337,10 +360,14 @@ class Detector:
 
     def scan(self, text: str) -> List[Finding]:
         plain, origin = _reveal(text)
-        findings = _merge(self._scan_plain(plain), list(self._scan_grouped(plain)))
-        if origin is not None:
+        folded = plain if plain.isascii() else _fold(plain)
+        findings = _merge(self._scan_plain(plain), list(self._scan_grouped(folded)))
+        if folded != plain:
+            findings = _merge(findings, self._scan_folded(plain, folded), extend=True)
+        if folded is not text:
             for f in findings:
-                f.start, f.end = origin[f.start], origin[f.end - 1] + 1
+                if origin is not None:
+                    f.start, f.end = origin[f.start], origin[f.end - 1] + 1
                 f.match = text[f.start:f.end]
         findings.sort(key=lambda f: f.start)
         return findings
@@ -383,7 +410,12 @@ class Detector:
                               start, stop, text[start:stop], detail=f"typed in groups of {size}")
                 offset += (length - 1) // size * size
 
-    def _scan_plain(self, text: str) -> List[Finding]:
+    def _scan_folded(self, text: str, folded: str) -> List[Finding]:
+        """Secrets that only appear once lookalike characters are replaced."""
+        found = self._scan_plain(folded, entropy=False)
+        return [f for f in found if text[f.start:f.end] != f.match]
+
+    def _scan_plain(self, text: str, entropy: bool = True) -> List[Finding]:
         findings: List[Finding] = []
         starts: List[int] = []   # claimed spans, sorted; they never overlap, so ends are sorted too
         ends: List[int] = []
@@ -425,7 +457,7 @@ class Detector:
                 findings.append(Finding(rule["id"], rule["label"], rule["category"],
                                         rule["severity"], gs, ge, grp))
 
-        for rule in self.entropy_rules:
+        for rule in self.entropy_rules if entropy else ():
             cfg = rule["entropy"]
             public = [m.span() for m in _PUBLIC_PEM_RE.finditer(text)] if "-----BEGIN " in text else []
             for m in _ENTROPY_TOKEN_RE.finditer(text):

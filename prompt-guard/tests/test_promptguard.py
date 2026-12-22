@@ -362,6 +362,46 @@ def test_prose_in_equal_length_words_is_not_flagged():
         assert Detector().scan(text) == [], text
 
 
+CYRILLIC = dict(zip("aeopcxAEKMOPST", "\u0430\u0435\u043e\u0440\u0441\u0445\u0410\u0415\u041a\u041c\u041e\u0420\u0405\u0422"))
+
+
+def test_lookalike_letters_do_not_hide_a_secret():
+    rng = random.Random(81)
+    for secret, rule_id in (
+        (_aws_key(rng), "aws-access-key-id"),
+        ("ghp_" + "aEo1" * 9, "github-token"),
+        ("sk-ant-api03-" + "aEoPcX12" * 8, "anthropic-api-key"),
+        ("jane.cooper@example.com", "email"),
+        ("AAAPZ1234K", "in-pan"),
+    ):
+        cyrillic = "".join(CYRILLIC.get(c, c) for c in secret)
+        fullwidth = "".join(chr(ord(c) + 0xFEE0) for c in secret)
+        partly = cyrillic[:5] + secret[5:]
+        for shown in (cyrillic, fullwidth, partly):
+            _assert_whole_match(f"look at {shown} please", shown, rule_id)
+    both = "\u200b".join("".join(CYRILLIC.get(c, c) for c in _aws_key(rng)))
+    _assert_whole_match(f"look at {both} please", both, "aws-access-key-id")
+
+
+def test_secrets_directly_after_other_scripts_are_detected():
+    key, github = _aws_key(random.Random(82)), "github_pat_" + "a1" * 18
+    for text in ("\u5bc6\u94a5\u662f{}\u8bf7\u68c0\u67e5", "\u30ad\u30fc{}\u3067\u3059", "\u091f\u094b\u0915\u0928{}\u0939\u0948"):
+        _assert_whole_match(text.format(key), key, "aws-access-key-id")
+        _assert_whole_match(text.format(github), github, "github-token")
+    _assert_whole_match("\u5361\u53f74111 1111 1111 1111\u3002", "4111 1111 1111 1111", "credit-card")
+
+
+def test_other_languages_are_not_flagged():
+    for text in (
+        "\u041f\u043e\u0447\u0435\u043c\u0443 \u0441\u0435\u0440\u0432\u0435\u0440 \u043d\u0435 \u043e\u0442\u0432\u0435\u0447\u0430\u0435\u0442 \u043d\u0430 \u0437\u0430\u043f\u0440\u043e\u0441\u044b \u043a\u043b\u0438\u0435\u043d\u0442\u0430?",
+        "\u0393\u03b9\u03b1\u03c4\u03af \u03b1\u03c0\u03bf\u03c4\u03c5\u03b3\u03c7\u03ac\u03bd\u03b5\u03b9 \u03b7 \u03b4\u03bf\u03ba\u03b9\u03bc\u03ae;",
+        "\u092f\u0939 \u0915\u094b\u0921 \u0915\u094d\u092f\u094b\u0902 \u0928\u0939\u0940\u0902 \u091a\u0932\u0924\u093e?",
+        "\u3053\u306e\u30b3\u30fc\u30c9\u306f\u306a\u305c\u52d5\u304b\u306a\u3044\u306e\u3067\u3059\u304b\uff1f",
+        "na\u00efve caf\u00e9 r\u00e9sum\u00e9 \u2013 \u00dcberpr\u00fcfung der Gr\u00f6\u00dfe",
+    ):
+        assert Detector().scan(text) == [], text
+
+
 if __name__ == "__main__":
     for name, fn in list(globals().items()):
         if name.startswith("test_"):

@@ -55,7 +55,8 @@ A rule in `rules.json`:
   passes, so an unspaced number introduced as an order, tracking or account id is also ignored.
 - `"iban_checksum": true` checks the country's length and the mod-97 remainder, and trims a match that
   ran on into the next word.
-- Every rule also runs on text with invisible characters removed. Rules whose pattern does not start
+- Every rule also runs on text with invisible characters removed and lookalike letters (Cyrillic,
+  Greek, fullwidth) replaced by ASCII ones. Rules whose pattern does not start
   with `(?i)` also run on words of equal length joined together, which finds a key typed as
   `AKIA IOSF ODNN 7EXA MPLE`. Findings always carry offsets into the original text.
 - Entropy matches are dropped when the token is made of words (`getUserTokenFromStore`), is a hash or
