@@ -93,7 +93,7 @@ echo -e "\n${BLUE}=== Section 1: Filesystem Configuration ===${NC}"
 
 # 1.1.1 Disable unused filesystems
 for fs in cramfs squashfs udf freevxfs jffs2 hfs hfsplus; do
-  if lsmod | grep -q "^${fs}" 2>/dev/null; then
+  if lsmod | grep "^${fs}" >/dev/null 2>&1; then
     log 1 "1.1.1.${fs}" "Ensure ${fs} filesystem is disabled" "FAIL" "Module ${fs} is loaded"
     fix_if_enabled "echo 'install ${fs} /bin/true' >> /etc/modprobe.d/disable-filesystems.conf && rmmod ${fs} 2>/dev/null || true" "Added modprobe disable rule for ${fs}"
   else
@@ -102,10 +102,10 @@ for fs in cramfs squashfs udf freevxfs jffs2 hfs hfsplus; do
 done
 
 # 1.1.2 /tmp configuration
-if mount | grep -q ' /tmp '; then
+if mount | grep ' /tmp ' >/dev/null; then
   TMP_OPTIONS=$(findmnt -n /tmp -o OPTIONS 2>/dev/null || echo "")
   for opt in nodev nosuid noexec; do
-    if echo "$TMP_OPTIONS" | grep -q "$opt"; then
+    if echo "$TMP_OPTIONS" | grep "$opt" >/dev/null; then
       log 1 "1.1.2" "Ensure /tmp is configured with ${opt}" "PASS"
     else
       log 1 "1.1.2" "Ensure /tmp is configured with ${opt}" "FAIL" "/tmp mount is missing '${opt}' option"

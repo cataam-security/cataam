@@ -9,6 +9,8 @@ Usage:
     python cloud-posture-check.py --section iam --output iam-findings.json
 """
 
+from __future__ import annotations
+
 import argparse
 import json
 import sys
