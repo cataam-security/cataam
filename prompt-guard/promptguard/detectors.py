@@ -1,51 +1,26 @@
 """Detection engine for Prompt Guard.
 
-Supports regex, entropy, checksums and common secret obfuscation.
-Pure standard library — no third-party dependencies.
+Loads detection rules from rules.json (regex / entropy / Luhn) and scans text for
+secrets, PII and other sensitive tokens. Pure standard library — no third-party deps —
+so it runs anywhere a laptop has Python 3.8+.
 """
-
 from __future__ import annotations
 
-import base64
-import binascii
 import json
 import math
 import re
-from dataclasses import dataclass
+import unicodedata
+from base64 import b64decode
+from binascii import unhexlify
+from bisect import bisect_left, bisect_right
+from dataclasses import dataclass, field
 from pathlib import Path
-from typing import List, Optional
-from urllib.parse import unquote
+from typing import Iterator, List, Optional, Tuple
+from zlib import crc32
 
 _RULES_PATH = Path(__file__).with_name("rules.json")
 
-SEVERITY_ORDER = {
-    "CRITICAL": 4,
-    "HIGH": 3,
-    "MEDIUM": 2,
-    "LOW": 1,
-    "INFO": 0,
-}
-
-ZERO_WIDTH = {"\u200b", "\u200c", "\u200d", "\ufeff", "\u2060"}
-
-HOMOGLYPHS = str.maketrans(
-    {
-        "а": "a",
-        "е": "e",
-        "о": "o",
-        "р": "p",
-        "с": "c",
-        "х": "x",
-        "А": "A",
-        "Е": "E",
-        "К": "K",
-        "М": "M",
-        "О": "O",
-        "Р": "P",
-        "Ѕ": "S",
-        "Т": "T",
-    }
-)
+SEVERITY_ORDER = {"CRITICAL": 4, "HIGH": 3, "MEDIUM": 2, "LOW": 1, "INFO": 0}
 
 
 def max_severity(findings) -> str:
@@ -56,9 +31,10 @@ def max_severity(findings) -> str:
 
 @dataclass
 class Finding:
+    """One detected sensitive span."""
     rule_id: str
     label: str
-    category: str
+    category: str          # secret | pii | code
     severity: str
     start: int
     end: int
@@ -66,9 +42,8 @@ class Finding:
     detail: str = ""
 
     def redacted_preview(self) -> str:
+        """A non-sensitive preview for logs/evidence — never the raw secret."""
         m = self.match
-        if not m:
-            return "***"
         if len(m) <= 8:
             return m[0] + "***"
         return f"{m[:3]}…{m[-2:]} ({len(m)} chars)"
@@ -89,474 +64,617 @@ class Finding:
 def _shannon_entropy(s: str) -> float:
     if not s:
         return 0.0
-
     counts = {c: s.count(c) for c in set(s)}
     n = len(s)
-
     return -sum((c / n) * math.log2(c / n) for c in counts.values())
 
 
 def _luhn_ok(digits: str) -> bool:
     d = [int(c) for c in digits if c.isdigit()]
-
     if not 13 <= len(d) <= 19:
         return False
-
-    total = 0
-
-    for i, n in enumerate(reversed(d)):
-        if i % 2:
+    checksum, parity = 0, len(d) % 2
+    for i, n in enumerate(d):
+        if i % 2 == parity:
             n *= 2
             if n > 9:
                 n -= 9
-        total += n
+        checksum += n
+    return checksum % 10 == 0
 
-    return total % 10 == 0
 
-
-_GSTIN_CHARS = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+_GSTIN_ALPHABET = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ"
 _GSTIN_STATE_CODES = {f"{n:02d}" for n in range(1, 39)} | {"97", "99"}
+_GSTIN_RE = re.compile(r"\d{2}[A-Z]{5}\d{4}[A-Z][1-9A-Z]Z[0-9A-Z]")
 
 
-def _gstin_ok(s: str) -> bool:
-    if not re.fullmatch(
-        r"[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][1-9A-Z]Z[0-9A-Z]",
-        s,
-    ):
+def _gstin_ok(value: str) -> bool:
+    if not _GSTIN_RE.fullmatch(value) or value[:2] not in _GSTIN_STATE_CODES:
         return False
-    if s[:2] not in _GSTIN_STATE_CODES:
-        return False
-    factor = 1
-    total = 0
-
-    for ch in s[:14]:
-        value = _GSTIN_CHARS.index(ch) * factor
-        total += value // 36 + value % 36
+    factor, total = 1, 0
+    for ch in value[:14]:
+        product = _GSTIN_ALPHABET.index(ch) * factor
+        total += product // 36 + product % 36
         factor = 2 if factor == 1 else 1
+    expected = _GSTIN_ALPHABET[(36 - total % 36) % 36]
+    return expected == value[14]
 
-    expected = _GSTIN_CHARS[(36 - total % 36) % 36]
-    return expected == s[14]
 
-
-# Verhoeff checksum tables
-_D = [
-    [0, 1, 2, 3, 4, 5, 6, 7, 8, 9],
-    [1, 2, 3, 4, 0, 6, 7, 8, 9, 5],
-    [2, 3, 4, 0, 1, 7, 8, 9, 5, 6],
-    [3, 4, 0, 1, 2, 8, 9, 5, 6, 7],
-    [4, 0, 1, 2, 3, 9, 5, 6, 7, 8],
-    [5, 9, 8, 7, 6, 0, 4, 3, 2, 1],
-    [6, 5, 9, 8, 7, 1, 0, 4, 3, 2],
-    [7, 6, 5, 9, 8, 2, 1, 0, 4, 3],
-    [8, 7, 6, 5, 9, 3, 2, 1, 0, 4],
-    [9, 8, 7, 6, 5, 4, 3, 2, 1, 0],
-]
-
-_P = [
-    [0, 1, 2, 3, 4, 5, 6, 7, 8, 9],
-    [1, 5, 7, 6, 2, 8, 3, 0, 9, 4],
-    [5, 8, 0, 3, 7, 9, 6, 1, 4, 2],
-    [8, 9, 1, 6, 0, 4, 3, 5, 2, 7],
-    [9, 4, 5, 3, 1, 2, 6, 8, 7, 0],
-    [4, 2, 8, 6, 5, 7, 3, 9, 0, 1],
-    [2, 7, 9, 3, 8, 0, 6, 4, 1, 5],
-    [7, 0, 4, 6, 9, 1, 3, 2, 5, 8],
-]
+# Verhoeff check digit tables: _VERHOEFF_D is multiplication in the dihedral group D5, and row i of
+# _VERHOEFF_P is the digit permutation applied at position i, counted from the right.
+_VERHOEFF_D = ("0123456789", "1234067895", "2340178956", "3401289567", "4012395678",
+               "5987604321", "6598710432", "7659821043", "8765932104", "9876543210")
+_VERHOEFF_P = ("0123456789", "1576283094", "5803796142", "8916043527",
+               "9453126870", "4286573901", "2793806415", "7046913258")
+# An unspaced 12-digit number introduced as one of these is not an Aadhaar number
+_OTHER_ID_RE = re.compile(
+    r"(?i)(?:\b(?:(?:order|invoice|tracking|shipment)(?:\s+(?:id|no|number))?|account\s+(?:id|number))"
+    r"[\s:#=.]*(?:is\s+)?|\barn:aws:[\w:-]*)$")
 
 
 def _verhoeff_ok(number: str) -> bool:
-    if not number.isdigit() or len(number) != 12:
-        return False
-
-    c = 0
-
+    check = 0
     for i, ch in enumerate(reversed(number)):
-        c = _D[c][_P[i % 8][int(ch)]]
+        check = int(_VERHOEFF_D[check][int(_VERHOEFF_P[i % 8][int(ch)])])
+    return check == 0
 
-    return c == 0
 
-
-def _iban_ok(value: str) -> bool:
-    s = re.sub(r"\s+", "", value).upper()
-
-    if not re.fullmatch(r"[A-Z]{2}\d{2}[A-Z0-9]{11,30}", s):
+def _aadhaar_ok(value: str, before: str) -> bool:
+    digits = re.sub(r"\D", "", value)
+    if not _verhoeff_ok(digits) or re.fullmatch(r"(?:(?:19|20)\d\d[ -]?){3}", value):   # three years
         return False
-
-    rearranged = s[4:] + s[:4]
-    expanded = "".join(str(int(ch, 36)) for ch in rearranged)
-
-    return int(expanded) % 97 == 1
+    return digits != value or not _OTHER_ID_RE.search(before)
 
 
+# Total IBAN length per country, from the SWIFT registry
+_IBAN_LENGTHS = {
+    "AD": 24, "AE": 23, "AL": 28, "AT": 20, "AZ": 28, "BA": 20, "BE": 16, "BG": 22, "BH": 22, "BI": 27,
+    "BR": 29, "BY": 28, "CH": 21, "CR": 22, "CY": 28, "CZ": 24, "DE": 22, "DJ": 27, "DK": 18, "DO": 28,
+    "EE": 20, "EG": 29, "ES": 24, "FI": 18, "FK": 18, "FO": 18, "FR": 27, "GB": 22, "GE": 22, "GI": 23,
+    "GL": 18, "GR": 27, "GT": 28, "HN": 28, "HR": 21, "HU": 28, "IE": 22, "IL": 23, "IQ": 23, "IS": 26, "IT": 27,
+    "JO": 30, "KW": 30, "KZ": 20, "LB": 28, "LC": 32, "LI": 21, "LT": 20, "LU": 20, "LV": 21, "LY": 25,
+    "MC": 27, "MD": 24, "ME": 22, "MK": 19, "MN": 20, "MR": 27, "MT": 31, "MU": 30, "NI": 28, "NL": 18,
+    "NO": 15, "OM": 23, "PK": 24, "PL": 28, "PS": 29, "PT": 25, "QA": 29, "RO": 24, "RS": 22, "RU": 33,
+    "SA": 24, "SC": 31, "SD": 18, "SE": 24, "SI": 19, "SK": 24, "SM": 27, "SO": 23, "ST": 25, "SV": 28,
+    "TL": 23, "TN": 24, "TR": 26, "UA": 29, "VA": 22, "VG": 24, "XK": 20, "YE": 30,
+}
+
+
+def _iban_prefix(value: str) -> str:
+    """The valid IBAN at the start of value, or "". A spaced match can run on into the next word."""
+    end, seen = 0, 0
+    wanted = _IBAN_LENGTHS.get(value[:2], 0)
+    while end < len(value) and seen < wanted:
+        seen += value[end] != " "
+        end += 1
+    iban = value[:end].replace(" ", "")
+    if not wanted or len(iban) != wanted or value[end:end + 1].isalnum():
+        return ""
+    number = "".join(str(int(c, 36)) for c in iban[4:] + iban[:4])
+    return value[:end] if int(number) % 97 == 1 else ""
+
+
+_BASE62 = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
+_GITHUB_TOKEN_RE = re.compile(r"gh[pousr]_[A-Za-z0-9]{36}")
+
+
+def _github_ok(token: str) -> bool:
+    """The last six characters are the CRC32 of the thirty before them, in base62."""
+    number, digits = crc32(token[4:34].encode()), ""
+    for _ in range(6):
+        number, digit = divmod(number, 62)
+        digits = _BASE62[digit] + digits
+    return token[34:] == digits
+
+
+def _github_value(value: str) -> str:
+    """A classic token is exactly 40 characters. Other lengths and github_pat_ have no known check."""
+    if _GITHUB_TOKEN_RE.match(value):
+        if _github_ok(value[:40]):
+            return value[:40]
+        if len(value) == 40:
+            return ""
+    return value
+
+
+# Values that stand for a secret, or describe one, but are not one. Kept strict: a random password often
+# starts with "$" or contains "(", and must not pass for one of these.
+_PLACEHOLDER_RE = re.compile(r"""(?xi)
+      \$\{{1,2} [^{}]* \}{0,2} | \$\( [a-z./] .* | \$[a-z_]+ | (?-i:\$[A-Z][A-Z0-9_]*)   # shell, CI
+    | \{\{ .* | \{[a-z_.]+\} | <[^<>]*> | <[a-z\ _-]+ | %\([a-z_]+\)s? | %[a-z_]+%     # templates
+    | (?:required|optional|undefined|disabled|enabled|redacted|unchanged|nullable|varchar|secretstr|password
+        |placeholder|changeme|your[a-z_-]*|example[a-z_-]*)
+    | ([*x.\u2022-])\1{3,}
+""")
+_CODE_RE = re.compile(r"""(?xi)
+      [a-z_][\w.]* [(\[] (?:.* [)\]])? | [a-z_.]+ [(\[] [a-z_.,\ =]+                   # calls: getpass.getpass(
+    | \[ [a-z_,\ ]* \]?
+    | [a-z_]+ (?: [.\[] [a-z_]+\d? \]? )+                                            # var.db_password
+    | [~.]? (?-i: (?:/Users)? (?:/[a-z][a-z_.-]*\d?){2,} ) /?                         # paths
+    | (?:https?|file)://[^\s@]*
+""")
+
+
+def _is_secret_value(value: str, quoted: bool) -> bool:
+    """False for placeholders, code and descriptions found where a secret would be."""
+    for shown in (value, value.rstrip(").,;")):
+        if _PLACEHOLDER_RE.fullmatch(shown) or not quoted and _CODE_RE.fullmatch(shown):
+            return False
+    # "must be at least 8 characters long" is a message; a passphrase has no such short words
+    words = value.split()
+    return len(words) < 4 or sum(len(w) <= 3 for w in words) < 2
+
+
+def _checked_value(rule: dict, value: str, before: str) -> str:
+    """The part of a match that passes the rule's checksum, or "" if it does not."""
+    if rule.get("luhn") and not _luhn_ok(value):
+        return ""
+    if rule.get("gstin_checksum") and not _gstin_ok(value):
+        return ""
+    if rule.get("aadhaar_checksum") and not _aadhaar_ok(value, before):
+        return ""
+    if rule.get("iban_checksum"):
+        return _iban_prefix(value)
+    if rule.get("assigned_value"):
+        return value if _is_secret_value(value, before.endswith(('"', "'"))) else ""
+    if rule.get("github_checksum"):
+        return _github_value(value)
+    return value
+
+
+_FOUR_DIGITS_RE = re.compile(r"\d{4}")
 _ENTROPY_TOKEN_RE = re.compile(r"[A-Za-z0-9+/=_-]{16,}")
 
+# Words inside a token: "getUserToken_v2" -> get, User, Token, v, 2
+_DIGIT_RE = re.compile(r"\d")
+_SYMBOL_RE = re.compile(r"[+/=_-]")
+_WORD_RE = re.compile(r"[A-Z]?[a-z]+|[A-Z]+")
+_VOWEL_RE = re.compile(r"[aeiouyAEIOUY]")
+_CONSONANTS_RE = re.compile(r"(?i)[b-df-hj-np-tv-xz]{5}")
+# Paths and names with version numbers: "x86_64-linux-gnu", "load_pem_x509_certificate"
+_PART = r"(?:[A-Z]?[a-z]+\d*|[A-Z]+\d*|\d{1,8}[a-z]?|[a-z]\d+[a-z]{0,3}|[0-9a-f]{40})"
+_PARTS_RE = re.compile(rf"[/_-]*{_PART}(?:[/_-]+{_PART}){{2,}}[/_-]*")
+_HEX_RE = re.compile(r"(?:\w+=)?[0-9a-fA-F-]+")         # also trace_id=4bf92f35...
+_POD_RE = re.compile(r"[a-z][a-z0-9-]*-[b-df-hj-np-tv-z2456789]{8,10}-[b-df-hj-np-tv-z2456789]{5}")   # Kubernetes
+_DIGEST_RE = re.compile(r"(?i)(?:sha(?:1|224|256|384|512)|md5)[-:=]")
+# What comes just before a token that is public data rather than a credential
+_PUBLIC_DATA_RE = re.compile(
+    r"(?i)(?:;base64,|\b(?:etag|digest|checksum|fingerprint|integrity|sha\d{1,3}|md5)\b"
+    r"[\"']?\s*(?:is|of|[:=-])?\s*(?:W/)?[\"']?|\b(?:ssh-(?:rsa|ed25519)|ecdsa-sha2-\w+)\s+)$")
+_PUBLIC_PEM_RE = re.compile(
+    r"-----BEGIN (?:(?:TRUSTED |NEW )?CERTIFICATE(?: REQUEST)?|(?:RSA |PGP )?PUBLIC KEY(?: BLOCK)?|X509 CRL)-----"
+    r"[A-Za-z0-9+/=\s\\]*")
 
-def _is_base64_data_url_payload(text: str, start: int) -> bool:
-    prefix = text[max(0, start - 256) : start]
-    return bool(re.search(r"(?i)data:[^,\s]*;base64,\s*$", prefix))
 
-
-def _looks_like_camel_case_identifier(token: str) -> bool:
-    if not token.isidentifier():
+def _is_harmless_token(text: str, start: int, token: str) -> bool:
+    """True for long tokens that look random but are identifiers, hashes or embedded data."""
+    if _HEX_RE.fullmatch(token) or _DIGEST_RE.match(token):
+        return True
+    if _decode_base64(token[:_MAX_DECODE]):    # readable text, whose content is scanned separately
+        return True
+    if _GITHUB_TOKEN_RE.fullmatch(token):      # reaches here only when its checksum is wrong
+        return True
+    if _PUBLIC_DATA_RE.search(text[max(0, start - 32):start]):
+        return True
+    if _PARTS_RE.fullmatch(token) or _POD_RE.fullmatch(token):
+        return True
+    # Names are mostly pronounceable words and hold few digits; random keys are neither
+    size = len(token) - len(_SYMBOL_RE.findall(token))
+    if len(_DIGIT_RE.findall(token)) > 0.1 * size:
         return False
-
-    words = re.findall(
-        r"[A-Z]?[a-z]+|[A-Z]+(?=[A-Z]|$)",
-        token,
-    )
-
-    return len(words) >= 3 and sum(len(word) >= 3 for word in words) >= 3
+    in_words = sum(len(w) for w in _WORD_RE.findall(token)
+                   if len(w) >= 3 and _VOWEL_RE.search(w) and not _CONSONANTS_RE.search(w))
+    return in_words >= 0.7 * size
 
 
-_EXTRA_RULES = [
-    {
-        "id": "iban",
-        "label": "IBAN",
-        "category": "pii",
-        "severity": "HIGH",
-        "pattern": r"\b[A-Z]{2}\d{2}[A-Z0-9]{11,30}\b",
-        "validator": "iban",
-    },
-    {
-        "id": "aadhaar",
-        "label": "Aadhaar Number",
-        "category": "pii",
-        "severity": "HIGH",
-        "pattern": r"\b\d{12}\b",
-        "validator": "aadhaar",
-    },
-]
+# --- disguised secrets ---
+# Each disguise is undone in a copy of the text and the ordinary rules run on the copy. The match is
+# then mapped back to the original offsets, so what gets redacted is exactly what the user typed.
+
+_INVISIBLE = ("\u00ad\u034f\u061c\u180e\u200b-\u200f\u202a-\u202e\u2060-\u2064\u2066-\u206f"
+              "\ufe00-\ufe0f\ufeff")
+_INVISIBLE_RE = re.compile(f"[{_INVISIBLE}]+")
+_WORDS_RE = re.compile(r"[^\s\"'`=:(\[,>]+")
+_DASHED_RE = re.compile(r"(?<![\w-])\w{2,10}(?:-\w{1,10}){2,}(?![\w-])")
+_MAX_GROUP = 10          # longest group size recognised, as in "AKIA3E97FQ MNWSA1NVTE"
+_MIN_SECRET = 10         # the shortest format, a PAN
+_MAX_SECRET = 200
+# Formats that contain ordinary words or punctuation, so gluing words together could produce them
+_NOT_GROUPED = {"basic-auth-url", "slack-webhook", "private-key-block"}
+_END_CHECK_RE = re.compile(r"(?:\\b|\(\?![^()]*\))$")
 
 
-def _mapped_view(text: str, mode: str):
-    """Return transformed text and per-character original offsets."""
+# Cyrillic, Greek and Latin letters that are drawn like an ASCII one. Fullwidth and mathematical letters
+# need no entry: compatibility normalisation (NFKC) already maps them.
+_LOOKALIKES = dict(zip(
+    "\u0430\u0435\u043e\u0440\u0441\u0445\u0443\u0456\u0458\u0455\u0501\u051b\u051d\u04bb\u04cf"
+    "\u0410\u0412\u0415\u041a\u041c\u041d\u041e\u0420\u0421\u0422\u0425\u0423\u0406\u0408\u0405\u0417\u050c\u051a\u051c"
+    "\u0391\u0392\u0395\u0396\u0397\u0399\u039a\u039c\u039d\u039f\u03a1\u03a4\u03a5\u03a7"
+    "\u03b1\u03bf\u03bd\u03c1\u03b9\u03ba\u03f2\u03f3\u0131\u0261\u2010\u2011\u2012\u2013\u2212",
+    "aeopcxyijsdqwhl" "ABEKMHOPCTXYIJS3GQW" "ABEZHIKMNOPTYX" "aovpikcjig-----"))
 
-    chars = []
-    mapping = []
 
-    i = 0
+def _fold(text: str) -> str:
+    """Text with lookalike characters replaced by the ASCII ones they imitate. Same length."""
+    table = {}
+    for char in set(text):
+        if not char.isascii():
+            plain = _LOOKALIKES.get(char) or unicodedata.normalize("NFKC", char)
+            if len(plain) == 1 and plain.isascii():
+                table[ord(char)] = plain
+    return text.translate(table) if table else text
 
-    while i < len(text):
-        ch = text[i]
 
-        # Remove zero-width characters.
-        if ch in ZERO_WIDTH:
-            i += 1
-            continue
+def _reveal(text: str) -> Tuple[str, Optional[List[int]]]:
+    """Text without invisible characters, and the original offset of each character that is left."""
+    if text.isascii() or not _INVISIBLE_RE.search(text):
+        return text, None
+    parts, origin, last = [], [], 0
+    for m in _INVISIBLE_RE.finditer(text):
+        parts.append(text[last:m.start()])
+        origin.extend(range(last, m.start()))
+        last = m.end()
+    parts.append(text[last:])
+    origin.extend(range(last, len(text)))
+    return "".join(parts), origin
 
-        # Remove backslash-newline continuations before compacting.
-        if (
-            mode in {"compact", "url_compact"}
-            and ch == "\\"
-            and i + 1 < len(text)
-            and text[i + 1] in {"\n", "\r"}
-        ):
-            i += 2
-            if i < len(text) and text[i - 1] == "\r" and text[i] == "\n":
-                i += 1
-            continue
 
-        if mode in {"compact", "url_compact"}:
-            if ch.isspace():
-                i += 1
+def _regrouped_runs(text: str, words: List[Tuple[int, int]]) -> Iterator[Tuple[int, int, str, int]]:
+    """Runs whose groups hold separators of their own: "4111 1111" in fours gives "4111  111 1"."""
+    limit = len(text)
+    for start, _ in words:
+        for size in range(3, _MAX_GROUP + 1):
+            step, stop = size + 1, start + size
+            while stop < limit and text[stop] == " " and stop - start < _MAX_SECRET:
+                stop += step
+            stop = min(stop, limit)
+            if stop - start < 2 * step + 1:
                 continue
-
-            chars.append(ch.translate(HOMOGLYPHS))
-            mapping.append((i, i + 1))
-
-        elif mode == "normal":
-            chars.append(ch.translate(HOMOGLYPHS))
-            mapping.append((i, i + 1))
-
-        elif mode in {"url", "url_compact"}:
-            if ch == "%" and i + 2 < len(text):
-                code = text[i + 1 : i + 3]
-
-                if re.fullmatch(r"[0-9A-Fa-f]{2}", code):
-                    chars.append(chr(int(code, 16)))
-                    mapping.append((i, i + 3))
-                    i += 3
-                    continue
-
-            chars.append(ch)
-            mapping.append((i, i + 1))
-
-        else:
-            chars.append(ch)
-            mapping.append((i, i + 1))
-
-        i += 1
-
-    return "".join(chars), mapping
+            chunk = text[start:stop]
+            joined = "".join(chunk[k:k + size] for k in range(0, len(chunk), step))
+            if " " in joined or "-" in joined:
+                yield start, size, joined, len(joined) - size
 
 
-def _decoded_candidates(text: str):
-    """Yield decoded text with offsets pointing to encoded source."""
+def _grouped_runs(text: str) -> Iterator[Tuple[int, int, str, int]]:
+    """(start, group size, joined text, length of the full groups) for words of equal length, one space apart.
 
-    # Base64 candidates.
-    for m in re.finditer(
-        r"(?<![A-Za-z0-9+/=])[A-Za-z0-9+/]{8,}={0,2}(?![A-Za-z0-9+/=])",
-        text,
-    ):
-        token = m.group(0)
-
-        try:
-            padded = token + "=" * (-len(token) % 4)
-            raw = base64.b64decode(padded, validate=True)
-            decoded = raw.decode("ascii")
-        except (ValueError, UnicodeDecodeError, binascii.Error):
+    The last group may be shorter, or be followed by punctuation, so up to one group's worth of the
+    word after the run is included.
+    """
+    words = [m.span() for m in _WORDS_RE.finditer(text)]
+    i, count = 0, len(words)
+    while i < count - 1:
+        start, end = words[i]
+        size = end - start
+        next_start, next_end = words[i + 1]
+        if next_start != end + 1 or next_end - next_start != size and size < _MIN_SECRET // 2:
+            i += 1        # the usual case in prose
             continue
+        j = i
+        if size <= _MAX_GROUP:
+            while j + 1 < count and words[j + 1] == (words[j][1] + 1, words[j][1] + 1 + size) \
+                    and text[words[j][1]] == " ":
+                j += 1
+            stop = words[j][1]
+            tail = ""
+            if j + 1 < count and words[j + 1][0] == stop + 1 and text[stop] == " ":
+                tail = text[stop + 1:min(words[j + 1][1], stop + 1 + size)]
+            if (j - i + 1) * size + len(tail) >= _MIN_SECRET and (j > i or tail):
+                joined = "".join(text[k:k + size] for k in range(start, stop, size + 1))
+                yield start, size, joined + tail, len(joined)
+        i = j + 1
+    if "  " in text or " -" in text or "- " in text:
+        yield from _regrouped_runs(text, words)
+    if "-" in text:
+        for m in _DASHED_RE.finditer(text):
+            groups = m.group().split("-")
+            size = len(groups[0])
+            if len(groups[-1]) <= size and all(len(g) == size for g in groups[:-1]):
+                yield m.start(), size, "".join(groups), len("".join(groups))
 
-        if decoded:
-            mapping = [(m.start(), m.end())] * len(decoded)
-            yield decoded, mapping, "base64"
 
-    # Hex candidates.
-    for m in re.finditer(
-        r"(?<![0-9A-Fa-f])[0-9A-Fa-f]{16,}(?![0-9A-Fa-f])",
-        text,
-    ):
-        token = m.group(0)
+# A string literal closed and reopened ("abc" + "def", also over two lines), or a line ending in a backslash
+_JOINT_RE = re.compile(
+    r"""["'`][ \t]*(?:[+.&][ \t]*(?:\\?\r?\n[ \t]*)?|\\?\r?\n[ \t]*(?:[+.&][ \t]*)?)[rbuf]?["'`]|\\\r?\n(?:[ \t]{2,})?""")
+_WRAP_RE = re.compile(r"(?<=[\w+/=.-])\r?\n[ \t]*(?=[\w+/=.-])")
+_CHUNK_CHARS = r"[\w+/=.@-]"
+_AFTER_WRAP_RE = re.compile(_CHUNK_CHARS + r"+")
+_NOT_CHUNK_RE = re.compile(r"[^\w+/=.@-]")
 
-        if len(token) % 2:
+
+def _cut(text: str, start: int, stop: int, cuts: List[Tuple[int, int]]) -> Tuple[str, List[int]]:
+    """text[start:stop] without the cut spans, and the original offset of each character left."""
+    parts, origin = [], []
+    for cut_start, cut_end in cuts + [(stop, stop)]:
+        parts.append(text[start:cut_start])
+        origin.extend(range(start, cut_start))
+        start = cut_end
+    return "".join(parts), origin
+
+
+_BASE64_RE = re.compile(r"[A-Za-z0-9+/_-]{13,}={0,2}")
+_PATH_PART_RE = re.compile(r"[^/]{13,}")
+_HEX_TEXT_RE = re.compile(r"(?<![0-9A-Za-z])(?:0x)?((?:[0-9a-fA-F]{2}){10,})(?![0-9A-Za-z])")
+_PRINTABLE_RE = re.compile(rb"[\t\r\n -~]*")
+_PERCENT_RE = re.compile(r"%[2-7][0-9A-Fa-f]")
+_MAX_DECODE = 65_536     # characters decoded per token
+_MAX_DECODE_DEPTH = 3    # base64 inside base64 inside base64
+
+
+def _printable(data: bytes) -> str:
+    """data as text, or "" when it is binary, as images, hashes and compressed data are."""
+    return data.decode("ascii") if _PRINTABLE_RE.fullmatch(data) else ""
+
+
+def _decode_base64(token: str) -> str:
+    if not token.isascii():
+        return ""
+    token = token.rstrip("=").replace("-", "+").replace("_", "/")
+    token = token[:len(token) - 1] if len(token) % 4 == 1 else token
+    if "=" in token:                               # KEY=value, not base64
+        return ""
+    token += "=" * (-len(token) % 4)
+    # the first 12 bytes reject nearly all binary data cheaply
+    return _printable(b64decode(token)) if _printable(b64decode(token[:16])) else ""
+
+
+def _encoded_tokens(text: str) -> Iterator[Tuple[int, int, str, int, int]]:
+    """(start, end, decoded text, n, m): every n decoded characters came from m encoded ones."""
+    for m in _BASE64_RE.finditer(text):
+        # "/" is also a base64 character, so when a path does not decode, try each part of it
+        parts = _PATH_PART_RE.finditer(text, m.start(), m.end()) if "/" in m.group() else ()
+        for part in (m, *parts):
+            decoded = _decode_base64(part.group()[:_MAX_DECODE])
+            if decoded:
+                yield part.start(), part.end(), decoded, 3, 4
+                break
+    for m in _HEX_TEXT_RE.finditer(text):
+        if _printable(unhexlify(m.group(1)[:16])):
+            decoded = _printable(unhexlify(m.group(1)[:_MAX_DECODE]))
+            if decoded:
+                yield m.start(1), m.end(1), decoded, 1, 2
+
+
+def _merge(plain: List[Finding], disguised: List[Finding], extend: bool = False) -> List[Finding]:
+    """Combine both passes. A disguised secret replaces fragments of it that were already found, but
+    never cuts into a finding that reaches further. One of the same kind or size is only replaced with extend."""
+    if not disguised:
+        return plain
+    plain = sorted(plain, key=lambda f: f.start)
+    starts, ends = [f.start for f in plain], [f.end for f in plain]
+    replaced, kept, end = set(), [], 0
+    for new in sorted(disguised, key=lambda f: (f.start, -f.end)):
+        if new.start < end:
             continue
-
-        try:
-            decoded = bytes.fromhex(token).decode("ascii")
-        except (ValueError, UnicodeDecodeError):
+        lo, hi = bisect_right(ends, new.start), bisect_left(starts, new.end)
+        found = plain[lo:hi]
+        if any(f.start < new.start or f.end > new.end for f in found) or not extend and any(
+                f.rule_id == new.rule_id or (f.start, f.end) == (new.start, new.end) for f in found):
             continue
-
-        if decoded:
-            mapping = [(m.start(), m.end())] * len(decoded)
-            yield decoded, mapping, "hex"
+        replaced.update(range(lo, hi))
+        kept.append(new)
+        end = new.end
+    return [f for i, f in enumerate(plain) if i not in replaced] + kept
 
 
 class Detector:
     """Compiled rule set. Construct once, reuse across scans."""
 
     def __init__(self, rules: Optional[List[dict]] = None):
-
         if rules is None:
-            data = json.loads(_RULES_PATH.read_text(encoding="utf-8"))
+            data = json.loads(_RULES_PATH.read_text())
             rules = data["rules"]
-
         self.regex_rules = []
         self.entropy_rules = []
+        for r in rules:
+            if r.get("entropy"):
+                self.entropy_rules.append(r)
+            elif r.get("pattern"):
+                # ASCII word boundaries, so that a key right after Chinese or Hindi text is found
+                self.regex_rules.append((r, re.compile(r["pattern"].replace(r"\b", r"(?a:\b)"))))
 
-        rules = list(rules) + _EXTRA_RULES
-
-        for rule in rules:
-            if rule.get("id") == "openai-api-key":
-                rule = dict(rule)
-                rule["pattern"] = r"\bsk-(?!ant-)(?:proj-)?[A-Za-z0-9_-]{20,}\b"
-            if rule.get("entropy"):
-                self.entropy_rules.append(rule)
-
-            elif rule.get("pattern"):
-                self.regex_rules.append((rule, re.compile(rule["pattern"])))
+        # Formats recognisable without a name in front, for text that had a disguise removed. The check
+        # on what follows is dropped, because the next word can end up touching the secret.
+        self._formats = [r for r, _ in self.regex_rules
+                         if not r["pattern"].startswith("(?i)") and r["severity"] != "LOW"
+                         and r["id"] not in _NOT_GROUPED]
+        bodies = [_END_CHECK_RE.sub("", r["pattern"]) for r in self._formats]
+        self._format_res = [re.compile(b) for b in bodies]
+        self._any_format_re = re.compile("|".join(f"(?:{b})" for b in bodies) or r"(?!)")
 
     def scan(self, text: str) -> List[Finding]:
+        plain, origin = _reveal(text)
+        folded = plain if plain.isascii() else _fold(plain)
+        findings = _merge(self._scan_plain(plain), list(self._scan_grouped(folded)))
+        findings = _merge(findings, list(self._scan_joints(folded)), extend=True)
+        findings = _merge(findings, list(self._scan_wraps(folded)), extend=True)
+        findings = _merge(findings, list(self._scan_encoded(folded)), extend=True)
+        if folded != plain:
+            findings = _merge(findings, self._scan_folded(plain, folded), extend=True)
+        if folded is not text:
+            for f in findings:
+                if origin is not None:
+                    f.start, f.end = origin[f.start], origin[f.end - 1] + 1
+                f.match = text[f.start:f.end]
+        findings.sort(key=lambda f: f.start)
+        return findings
 
+    def _match_format(self, text: str, before: str) -> Optional[Tuple[dict, int]]:
+        """The rule whose format text starts with, and where that match ends."""
+        if not self._any_format_re.match(text):
+            return None
+        for rule, rx in zip(self._formats, self._format_res):
+            m = rx.match(text)
+            value = _checked_value(rule, m.group(), before) if m else ""
+            # all-lowercase text is words that happen to line up, as in "sk-learn pipeline training"
+            if value and not re.fullmatch(r"[a-z_-]+", value):
+                return rule, len(value)
+        return None
+
+    def _scan_grouped(self, text: str) -> Iterator[Finding]:
+        """Secrets typed in groups: "AKIA IOSF ODNN 7EXA MPLE", "4111-1111-...", "s k _ l i v e"."""
+        for run_start, size, joined, full in _grouped_runs(text):
+            offset = 0
+            regrouped = " " in joined or "-" in joined     # already tried from every word
+            while len(joined) - offset >= _MIN_SECRET:
+                start = run_start + offset // size * (size + 1)
+                before = text[max(0, start - 32):start]
+                # A format of open length also swallows part of the next word: then try without it
+                for end in (len(joined), full):
+                    hit = self._match_format(joined[offset:min(end, offset + _MAX_SECRET)], before)
+                    if not hit or hit[1] <= size:
+                        hit = None
+                        break
+                    stop = start + hit[1] + (hit[1] - 1) // size
+                    if not text[stop:stop + 1].isalnum():
+                        break
+                    hit = None
+                offset = len(joined) if regrouped else offset + size
+                if not hit:
+                    continue
+                rule, length = hit
+                yield Finding(rule["id"], rule["label"], rule["category"], rule["severity"],
+                              start, stop, text[start:stop], detail=f"typed in groups of {size}")
+                offset += (length - 1) // size * size
+
+    def _scan_joints(self, text: str) -> Iterator[Finding]:
+        """Secrets split by string concatenation or backslash continuations."""
+        joints = [m.span() for m in _JOINT_RE.finditer(text)] if "\\" in text or "\n" in text or '" ' in text \
+            or "' " in text or '"+' in text or "'+" in text else []
+        i = 0
+        while i < len(joints):
+            # joints close to each other belong to the same split value
+            j = i + 1
+            while j < len(joints) and joints[j][0] - joints[j - 1][1] <= _MAX_SECRET and j - i < 100:
+                j += 1
+            start = max(0, joints[i][0] - _MAX_SECRET)
+            stop = min(len(text), joints[j - 1][1] + _MAX_SECRET)
+            joined, origin = _cut(text, start, stop, joints[i:j])
+            for f in self._scan_plain(joined, entropy=False):
+                f.start, f.end = origin[f.start], origin[f.end - 1] + 1
+                if any(f.start < s and e < f.end for s, e in joints[i:j]):
+                    f.match, f.detail = text[f.start:f.end], "split over several strings or lines"
+                    yield f
+            i = j
+
+    def _scan_wraps(self, text: str) -> Iterator[Finding]:
+        """Secrets broken by a plain line break. Only the words either side of it are joined."""
+        for m in _WRAP_RE.finditer(text) if "\n" in text else ():
+            head = _NOT_CHUNK_RE.split(text[max(0, m.start() - _MAX_SECRET):m.start()])[-1]
+            tail = _AFTER_WRAP_RE.match(text, m.end(), m.end() + _MAX_SECRET)
+            if not tail:
+                continue
+            start = m.start() - len(head)
+            joined = head + tail.group()
+            value_at = joined.rfind("=", 0, m.start() - start - 1) + 1     # KEY=value
+            hit = self._match_format(joined[value_at:], text[max(0, start - 32):start])
+            if not hit or hit[0]["category"] == "pii":     # columns of numbers and names line up by chance
+                continue
+            rule, length = hit
+            if self._match_format(head[value_at:], ""):
+                # The first line is a whole key already. The next one continues it only if it is a line
+                # of its own that looks like key material.
+                rest = tail.group()
+                if len(rest) < 8 or rest.isalpha() or rest.isdigit() or text[tail.end():tail.end() + 1] not in "\"'\r\n":
+                    continue
+            start += value_at
+            stop = start + length + m.end() - m.start()
+            if start + length <= m.start() or text[stop:stop + 1].isalnum():
+                continue
+            yield Finding(rule["id"], rule["label"], rule["category"], rule["severity"],
+                          start, stop, text[start:stop], detail="split over two lines")
+
+    def _scan_encoded(self, text: str, depth: int = 1) -> Iterator[Finding]:
+        """Secrets written in base64, hex or percent-encoding."""
+        for start, end, decoded, n, m in _encoded_tokens(text):
+            inner = self._scan_plain(decoded, entropy=False)
+            if depth < _MAX_DECODE_DEPTH:
+                inner = _merge(inner, list(self._scan_encoded(decoded, depth + 1)), extend=True)
+            for f in inner:
+                f.start, f.end = start + f.start // n * m, min(end, start - (-f.end // n) * m)
+                f.match, f.detail = text[f.start:f.end], "base64" if n == 3 else "hex"
+                yield f
+        if "%" in text and _PERCENT_RE.search(text):
+            parts, origin, last = [], [], 0
+            for m in _PERCENT_RE.finditer(text):
+                parts += text[last:m.start()], chr(int(m.group()[1:], 16))
+                origin.extend(range(last, m.start() + 1))
+                last = m.end()
+            parts.append(text[last:])
+            origin.extend(range(last, len(text) + 1))
+            for f in self._scan_plain("".join(parts), entropy=False):
+                start, end = origin[f.start], origin[f.end]
+                if end - start != f.end - f.start:
+                    f.start, f.end, f.match, f.detail = start, end, text[start:end], "percent-encoded"
+                    yield f
+
+    def _scan_folded(self, text: str, folded: str) -> List[Finding]:
+        """Secrets that only appear once lookalike characters are replaced."""
+        found = self._scan_plain(folded, entropy=False)
+        return [f for f in found if text[f.start:f.end] != f.match]
+
+    def _scan_plain(self, text: str, entropy: bool = True) -> List[Finding]:
         findings: List[Finding] = []
-        spans = []
+        starts: List[int] = []   # claimed spans, sorted; they never overlap, so ends are sorted too
+        ends: List[int] = []
 
-        def claim(start, end):
-            if start >= end:
+        def is_free(s, e):
+            i = bisect_right(starts, s)
+            return not (i and ends[i - 1] > s) and not (i < len(starts) and starts[i] < e)
+
+        def claim(s, e):
+            if not is_free(s, e):
                 return False
-
-            for old_start, old_end in spans:
-                if start < old_end and end > old_start:
-                    return False
-
-            spans.append((start, end))
+            i = bisect_right(starts, s)
+            starts.insert(i, s)
+            ends.insert(i, e)
             return True
 
-        def scan_view(view, mapping, detail=""):
-
-            for rule, rx in self.regex_rules:
-
-                active_rx = rx
-                if detail in {"compact", "url-compact"}:
-                    compact_rules = {
-                        "aws-access-key-id",
-                        "anthropic-api-key",
-                        "openai-api-key",
-                        "stripe-secret-key",
-                        "twilio-api-key-sid",
-                        "sendgrid-api-key",
-                        "aadhaar",
-                        "iban",
-                    }
-                    if rule["id"] in compact_rules:
-                        active_rx = re.compile(rx.pattern.replace(r"\b", ""), rx.flags)
-
-                for match in active_rx.finditer(view):
-
-                    if rx.groups:
-                        value = match.group(1)
-                        start_view = match.start(1)
-                        end_view = match.end(1)
-                    else:
-                        value = match.group(0)
-                        start_view = match.start(0)
-                        end_view = match.end(0)
-
-                    if not value or not mapping:
-                        continue
-
-                    if start_view >= len(mapping) or end_view - 1 >= len(mapping):
-                        continue
-
-                    original_start = mapping[start_view][0]
-                    original_end = mapping[end_view - 1][1]
-
-                    # Validate checksum-based rules.
-                    if rule.get("luhn") and not _luhn_ok(value):
-                        continue
-
-                    if rule.get("gstin") and not _gstin_ok(value):
-                        continue
-
-                    if rule.get("validator") == "aadhaar" and not _verhoeff_ok(value):
-                        continue
-
-                    if rule.get("validator") == "iban" and not _iban_ok(value):
-                        continue
-
-                    overlapping = [
-                        f
-                        for f in findings
-                        if original_start < f.end and original_end > f.start
-                    ]
-                    # Prefer full decoded Aadhaar over shorter raw partial match.
-                    if detail in {"hex", "base64"} and rule["id"] == "aadhaar":
-                        aadhaar_overlaps = [
-                            f for f in overlapping if f.rule_id == "aadhaar"
-                        ]
-
-                        if aadhaar_overlaps and all(
-                            (f.end - f.start) < (original_end - original_start)
-                            for f in aadhaar_overlaps
-                        ):
-                            for old_finding in aadhaar_overlaps:
-                                spans.remove((old_finding.start, old_finding.end))
-                                findings.remove(old_finding)
-
-                            overlapping = [
-                                f for f in overlapping if f.rule_id != "aadhaar"
-                            ]
-                    replaceable_specific = {
-                        "aws-access-key-id",
-                        "anthropic-api-key",
-                        "openai-api-key",
-                        "stripe-secret-key",
-                        "twilio-api-key-sid",
-                        "sendgrid-api-key",
-                        "iban",
-                    }
-
-                    if overlapping:
-                        if not (
-                            rule["id"] in replaceable_specific
-                            and all(
-                                f.rule_id == "generic-assigned-secret"
-                                for f in overlapping
-                            )
-                        ):
-                            continue
-                        for old_finding in overlapping:
-                            spans.remove((old_finding.start, old_finding.end))
-                            findings.remove(old_finding)
-
-                    overlapping = [
-                        f
-                        for f in findings
-                        if original_start < f.end and original_end > f.start
-                    ]
-
-                    if overlapping or not claim(original_start, original_end):
-                        continue
-
-                    findings.append(
-                        Finding(
-                            rule["id"],
-                            rule["label"],
-                            rule["category"],
-                            rule["severity"],
-                            original_start,
-                            original_end,
-                            text[original_start:original_end],
-                            detail=detail,
-                        )
-                    )
-
-        # 1. Original text.
-        identity = [(i, i + 1) for i in range(len(text))]
-        scan_view(text, identity)
-
-        # 2. Unicode homoglyph and zero-width normalization.
-        normal, normal_map = _mapped_view(text, "normal")
-        scan_view(normal, normal_map, "normalized")
-
-        # 3. Space and line-break obfuscation.
-        compact, compact_map = _mapped_view(text, "compact")
-        scan_view(compact, compact_map, "compact")
-
-        # 4. Percent-encoded secrets.
-        url_view, url_map = _mapped_view(text, "url")
-        scan_view(url_view, url_map, "url-decoded")
-
-        url_compact_chars = []
-        url_compact_map = []
-        for ch, mapped_span in zip(url_view, url_map):
-            if ch.isspace():
+        lowered = text.lower()
+        has_number = _FOUR_DIGITS_RE.search(text) is not None
+        for rule, rx in self.regex_rules:
+            if not has_number and "four_digits" in rule:
                 continue
-            url_compact_chars.append(ch.translate(HOMOGLYPHS))
-            url_compact_map.append(mapped_span)
-        scan_view("".join(url_compact_chars), url_compact_map, "url-compact")
+            if "requires" in rule:
+                for word in rule["requires"]:
+                    if word in lowered:
+                        break
+                else:
+                    continue
+            for m in rx.finditer(text):
+                # if the rule has a capture group, the secret is the group; else the whole match
+                grp = m.group(1) if rx.groups else m.group(0)
+                gs = m.start(1) if rx.groups else m.start(0)
+                ge = m.end(1) if rx.groups else m.end(0)
+                grp = _checked_value(rule, grp, text[max(0, gs - 32):gs])
+                if not grp:
+                    continue
+                ge = gs + len(grp)
+                if not claim(gs, ge):
+                    continue
+                findings.append(Finding(rule["id"], rule["label"], rule["category"],
+                                        rule["severity"], gs, ge, grp))
 
-        # 5. Base64 and hexadecimal encoded secrets.
-        for decoded, mapping, encoding in _decoded_candidates(text):
-            scan_view(decoded, mapping, encoding)
-
-        # 6. Entropy detection on original text only.
-        for rule in self.entropy_rules:
-
+        for rule in self.entropy_rules if entropy else ():
             cfg = rule["entropy"]
-
-            for match in _ENTROPY_TOKEN_RE.finditer(text):
-
-                token = match.group(0)
-                if _is_base64_data_url_payload(text, match.start()):
+            public = [m.span() for m in _PUBLIC_PEM_RE.finditer(text)] if "-----BEGIN " in text else []
+            for m in _ENTROPY_TOKEN_RE.finditer(text):
+                tok = m.group(0)
+                while public and public[0][1] <= m.start():
+                    del public[0]
+                if public and public[0][0] <= m.start():
                     continue
-                if _looks_like_camel_case_identifier(token):
+                if len(tok) < cfg.get("min_len", 24) or not is_free(m.start(), m.end()):
                     continue
-
-                if len(token) < cfg.get("min_len", 24):
+                if _shannon_entropy(tok) < cfg.get("threshold", 4.0):
                     continue
-
-                entropy = _shannon_entropy(token)
-
-                if entropy < cfg.get("threshold", 4.0):
+                if _is_harmless_token(text, m.start(), tok):
                     continue
-
-                if not claim(match.start(), match.end()):
-                    continue
-
-                findings.append(
-                    Finding(
-                        rule["id"],
-                        rule["label"],
-                        rule["category"],
-                        rule["severity"],
-                        match.start(),
-                        match.end(),
-                        token,
-                        detail=f"entropy={entropy:.2f}",
-                    )
-                )
-
-        findings.sort(key=lambda f: f.start)
+                claim(m.start(), m.end())
+                findings.append(Finding(rule["id"], rule["label"], rule["category"],
+                                        rule["severity"], m.start(), m.end(), tok,
+                                        detail=f"entropy={_shannon_entropy(tok):.2f}"))
 
         return findings
 

@@ -48,6 +48,28 @@ A rule in `rules.json`:
 - `category` ∈ `secret | pii | code` (drives the control mapping in `controls.json`).
 - A `pattern` with a capture group redacts only the group (e.g. the value in `password=...`).
 - `"luhn": true` post-validates numeric matches (cards). `"gstin_checksum": true` verifies Indian GSTIN state codes and mod-36 check characters. `"entropy": {...}` flags high-entropy tokens.
+- Cards must also start with a card-network prefix and use a printed layout, which rules out most other long
+  numbers. One random number in ten passes Luhn.
+- `requires` (optional) lists lowercase strings of which at least one must be in the text for the pattern
+  to match. The rule is skipped without running the regex when none is, so it only affects speed.
+  `"four_digits": true` does the same for rules that need four digits in a row.
+- `"aadhaar_checksum": true` post-validates 12-digit numbers with Verhoeff. One random number in ten
+  passes, so an unspaced number introduced as an order, tracking or account id is also ignored.
+- `"assigned_value": true` drops placeholders (`${DB_PASSWORD}`, `<your-key>`), function calls, references and
+  descriptions, so a rule can match on the name and still ignore values that are not secrets.
+- `"github_checksum": true` checks the CRC32 that classic GitHub tokens end in, so made-up examples and
+  mistyped tokens are not reported. Fine-grained tokens (`github_pat_`) have no published check.
+- `"iban_checksum": true` checks the country's length and the mod-97 remainder, and trims a match that
+  ran on into the next word.
+- Every rule also runs on text with invisible characters removed and lookalike letters (Cyrillic,
+  Greek, fullwidth) replaced by ASCII ones. Rules whose pattern does not start
+  with `(?i)` also run on words of equal length joined together, which finds a key typed as
+  `AKIA IOSF ODNN 7EXA MPLE`. String concatenation, backslash continuations and line breaks inside a key
+  are joined in the same way. Base64, hex and percent-encoded text is decoded up to three layers deep. Findings always carry offsets into the original text.
+- `private-key-block` covers the whole key, not only its header, and also bodies of ten or more base64 lines
+  that lost their header.
+- Entropy matches are dropped when the token is made of words (`getUserTokenFromStore`), is a hash or
+  UUID, or follows a marker of public data such as `;base64,`, `sha384-`, `integrity=` or `ETag:`.
 - Add a matching assertion in `tests/test_promptguard.py`. PRs that add a real-world secret format
   (with a synthetic example) or regional PII are the most valuable contribution.
 

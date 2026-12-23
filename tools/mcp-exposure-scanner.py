@@ -33,8 +33,8 @@ import argparse
 import json
 import ssl
 import sys
-from urllib.request import Request, urlopen
 from urllib.error import HTTPError, URLError
+from urllib.request import Request, urlopen
 
 TOOL_VERSION = "1.0.0"
 
@@ -129,7 +129,7 @@ def scan(target, port=None, timeout=6.0):
     for base in _bases(target, port):
         for path in MCP_PATHS:
             url = base + path
-            status, body, headers = _initialize(url, timeout=timeout)
+            _status, body, _headers = _initialize(url, timeout=timeout)
             result["checked_paths"].append(url)
             if not _is_mcp(body):
                 continue
@@ -146,7 +146,7 @@ def scan(target, port=None, timeout=6.0):
             })
 
             # 2) UNAUTHENTICATED CAPABILITY DISCLOSURE
-            t_status, t_body, _ = _rpc(url, "tools/list", {}, timeout=timeout)
+            _t_status, t_body, _ = _rpc(url, "tools/list", {}, timeout=timeout)
             tools = ((t_body or {}).get("result") or {}).get("tools") if isinstance(t_body, dict) else None
             if isinstance(tools, list):
                 names = [str(t.get("name", "")) for t in tools if isinstance(t, dict)]

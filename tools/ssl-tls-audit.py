@@ -81,7 +81,7 @@ def probe_protocol(host: str, port: int, protocol_label: str, timeout: int) -> d
                         "cipher":    ssock.cipher()[0] if ssock.cipher() else "",
                         "bits":      ssock.cipher()[2] if ssock.cipher() else 0,
                     }
-        elif protocol_label in deprecated_const and deprecated_const[protocol_label]:
+        elif deprecated_const.get(protocol_label):
             ctx = ssl.SSLContext(deprecated_const[protocol_label])
             ctx.check_hostname = False
             ctx.verify_mode = ssl.CERT_NONE
