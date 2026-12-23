@@ -1,0 +1,13 @@
+# Lint config for the standalone CLI tools. Ruff 0.17 enables a much wider default rule set than earlier
+# versions; the rules below are style preferences that do not suit these single-file scripts, so they are
+# switched off. Real problems (undefined names, unused imports/variables, syntax, import order) still fail CI.
+# These tools document Python 3.8+ support (tools/README.md), so rules must not suggest newer syntax such as datetime.UTC.
+target-version = "py38"
+
+[lint]
+extend-ignore = [
+  "UP031",   # printf-style % formatting is used throughout the report strings
+  "BLE001",  # the scanners deliberately catch Exception and report it instead of crashing mid-scan
+  "S112",    # try/except/continue is intentional when one check fails but the others should still run
+  "SIM117",  # nested with-blocks are kept for readability
+]
