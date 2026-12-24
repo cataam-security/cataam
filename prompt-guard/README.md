@@ -129,6 +129,23 @@ python3 -m promptguard.cli push --input evidence.jsonl
 
 ---
 
+## Detected provider tokens
+
+Beyond the core cloud, AI-provider and payment keys, Prompt Guard recognises these developer-platform tokens:
+
+| Provider | Format | Rule id |
+|---|---|---|
+| Hugging Face | `hf_` + 34 alphanumerics | `huggingface-token` |
+| npm | `npm_` + 36 alphanumerics | `npm-token` |
+| PyPI | `pypi-` + 30 or more base64url characters, including a digit | `pypi-token` |
+| Datadog | 32-hex API key or 40-hex app key next to `DD_API_KEY` / `DD_APP_KEY` / `datadog_*_key` | `datadog-api-key`, `datadog-app-key` |
+| DigitalOcean | `dop_v1_` / `doo_v1_` / `dor_v1_` + 64 hex | `digitalocean-token` |
+| Mailgun | `key-` + 32 hex | `mailgun-api-key` |
+
+Placeholders whose body is a single repeated character (`hf_xxxx…`, `DD_API_KEY=0000…`) are ignored.
+
+---
+
 ## Contributing — detection rules are the flywheel
 
 The highest-leverage contribution is **detection rules**. Add a pattern to [`promptguard/rules.json`](./promptguard/rules.json) — no code changes needed — and a test case. New secret formats, regional PII, and framework-mapping refinements are all welcome. See [ARCHITECTURE.md → Rule packs](./ARCHITECTURE.md#rule-packs) and the repo [CONTRIBUTING.md](../CONTRIBUTING.md).
