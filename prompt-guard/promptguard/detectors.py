@@ -383,6 +383,10 @@ _AFTER_WRAP_RE = re.compile(_CHUNK_CHARS + r"+")
 _NOT_CHUNK_RE = re.compile(r"[^\w+/=.@-]")
 
 
+# A line break or tab written as two characters, as in JSON strings and logs: "started\nAKIA..."
+_WRITTEN_BREAK_RE = re.compile(r"\\[nrt]")
+
+
 def _cut(text: str, start: int, stop: int, cuts: List[Tuple[int, int]]) -> Tuple[str, List[int]]:
     """text[start:stop] without the cut spans, and the original offset of each character left."""
     parts, origin = [], []
@@ -490,6 +494,8 @@ class Detector:
         findings = _merge(findings, list(self._scan_joints(folded)), extend=True)
         findings = _merge(findings, list(self._scan_wraps(folded)), extend=True)
         findings = _merge(findings, list(self._scan_encoded(folded)), extend=True)
+        if _WRITTEN_BREAK_RE.search(folded):
+            findings = self._scan_written_breaks(folded, findings)
         if folded != plain:
             findings = _merge(findings, self._scan_folded(plain, folded), extend=True)
         if folded is not text:
@@ -608,6 +614,16 @@ class Detector:
                 if end - start != f.end - f.start:
                     f.start, f.end, f.match, f.detail = start, end, text[start:end], "percent-encoded"
                     yield f
+
+    def _scan_written_breaks(self, text: str, findings: List[Finding]) -> List[Finding]:
+        """findings, plus secrets that directly follow a written \\n, \\r or \\t, whose letter hides where they start."""
+        new = self._scan_plain(_WRITTEN_BREAK_RE.sub("  ", text))        # same length, so offsets stay valid
+        for f in new:
+            f.match = text[f.start:f.end]
+        new = [f for f in new if _WRITTEN_BREAK_RE.fullmatch(text, max(0, f.start - 2), f.start)]
+        # a match that took the letter as its first character, as in "njane@example.com"
+        ragged = {(f.start - 1, f.end) for f in new}
+        return _merge([f for f in findings if (f.start, f.end) not in ragged], new, extend=True)
 
     def _scan_folded(self, text: str, folded: str) -> List[Finding]:
         """Secrets that only appear once lookalike characters are replaced."""

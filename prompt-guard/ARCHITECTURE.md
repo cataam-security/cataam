@@ -70,6 +70,7 @@ A rule in `rules.json`:
   that lost their header.
 - Entropy matches are dropped when the token is made of words (`getUserTokenFromStore`), is a hash or
   UUID, or follows a marker of public data such as `;base64,`, `sha384-`, `integrity=` or `ETag:`.
+- A line break or tab written as `\n` or `\t`, as in JSON strings and logs, counts as a space, so a secret right after it is found.
 - Add a matching assertion in `tests/test_promptguard.py`. PRs that add a real-world secret format
   (with a synthetic example) or regional PII are the most valuable contribution.
 
