@@ -436,6 +436,38 @@ def _encoded_tokens(text: str) -> Iterator[Tuple[int, int, str, int, int]]:
                 yield m.start(1), m.end(1), decoded, 1, 2
 
 
+# &#65; and &#x41; (the semicolon is optional, as in browsers), \u0041 and \u{41}. An escape that was
+# itself escaped, as &amp;#65; or \\u0041, counts as one.
+_ESCAPE_RE = re.compile(
+    r"&(?:amp;){0,3}#(?:0{0,6}([0-9]{1,7})|[xX]0{0,6}([0-9a-fA-F]{1,6}));?"
+    r"|\\{1,8}u(?:([0-9a-fA-F]{4})|\{0{0,6}([0-9a-fA-F]{1,6})\})")
+
+
+def _unescape(text: str) -> Tuple[str, Optional[List[int]]]:
+    """Text with HTML entities and \\u escapes decoded, and the original offset of each character in it.
+
+    One more offset follows the last character, so text[i:j] came from origin[i] to origin[j].
+    """
+    origin = None
+    for _ in range(_MAX_DECODE_DEPTH):
+        parts, offsets, last = [], [], 0
+        for m in _ESCAPE_RE.finditer(text):
+            decimal, *in_hex = m.groups()
+            code = int(decimal) if decimal else int(next(filter(None, in_hex)), 16)
+            if code > 0x10FFFF:
+                continue
+            parts += text[last:m.start()], chr(code)
+            offsets.extend(range(last, m.start() + 1))
+            last = m.end()
+        if not parts:
+            break
+        parts.append(text[last:])
+        offsets.extend(range(last, len(text) + 1))
+        text = "".join(parts)
+        origin = offsets if origin is None else [origin[i] for i in offsets]
+    return text, origin
+
+
 def _merge(plain: List[Finding], disguised: List[Finding], extend: bool = False) -> List[Finding]:
     """Combine both passes. A disguised secret replaces fragments of it that were already found, but
     never cuts into a finding that reaches further. One of the same kind or size is only replaced with extend."""
@@ -484,6 +516,29 @@ class Detector:
         self._any_format_re = re.compile("|".join(f"(?:{b})" for b in bodies) or r"(?!)")
 
     def scan(self, text: str) -> List[Finding]:
+        findings = self._scan_text(text)
+        if "\\u" in text or "#" in text and "&" in text:
+            findings = self._scan_escaped(text, findings)
+        findings.sort(key=lambda f: f.start)
+        return findings
+
+    def _scan_escaped(self, text: str, findings: List[Finding]) -> List[Finding]:
+        """findings, updated with what a scan of the text without HTML entities and \\u escapes gives."""
+        decoded, origin = _unescape(text)
+        if origin is None:
+            return findings
+        # A match that starts or ends inside an escape read its digits as text, as in "u0041KIA..."
+        findings = [f for f in findings if all(origin[bisect_left(origin, i)] == i for i in (f.start, f.end))]
+        found = self._scan_text(decoded)
+        for f in found:
+            size = f.end - f.start
+            f.start, f.end = origin[f.start], origin[f.end]
+            if f.end - f.start != size:
+                f.match, f.detail = text[f.start:f.end], "written with character escapes"
+        return _merge(findings, found, extend=True)
+
+    def _scan_text(self, text: str) -> List[Finding]:
+        """All passes except the one for escapes, on text as it is."""
         plain, origin = _reveal(text)
         folded = plain if plain.isascii() else _fold(plain)
         findings = _merge(self._scan_plain(plain), list(self._scan_grouped(folded)))
@@ -497,7 +552,6 @@ class Detector:
                 if origin is not None:
                     f.start, f.end = origin[f.start], origin[f.end - 1] + 1
                 f.match = text[f.start:f.end]
-        findings.sort(key=lambda f: f.start)
         return findings
 
     def _match_format(self, text: str, before: str) -> Optional[Tuple[dict, int]]:

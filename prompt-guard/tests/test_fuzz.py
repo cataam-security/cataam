@@ -49,6 +49,8 @@ DISGUISES = {
     "hex": lambda s, r: s.encode().hex(),
     "percent": lambda s, r: "".join(f"%{ord(c):02x}" for c in s),
     "backslash": lambda s, r: s[:9] + "\\\n" + s[9:],
+    "entities": lambda s, r: "".join(r.choice((c, f"&#{ord(c)};", f"&#x{ord(c):x};")) for c in s),
+    "unicode-escapes": lambda s, r: "".join(r.choice((c, f"\\u{ord(c):04x}")) for c in s),
     "concat": lambda s, r: s[:6] + '" + "' + s[6:],
 }
 FRAMES = (
