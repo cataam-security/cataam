@@ -65,9 +65,10 @@ log() {
   local _level=$1 control=$2 title=$3 status=$4 detail=${5:-""}
   local color=$NC
   case $status in
-    PASS) color=$GREEN; ((PASS++)) ;;
-    FAIL) color=$RED;  ((FAIL++)) ;;
-    WARN) color=$YELLOW; ((WARN++)) ;;
+    # not ((PASS++)): that returns 1 when the count was 0, and set -e then ends the script
+    PASS) color=$GREEN;  PASS=$((PASS + 1)) ;;
+    FAIL) color=$RED;    FAIL=$((FAIL + 1)) ;;
+    WARN) color=$YELLOW; WARN=$((WARN + 1)) ;;
   esac
   echo -e "${color}[${status}]${NC} [${control}] ${title}"
   [[ -n $detail ]] && echo -e "       ${detail}"
@@ -77,7 +78,11 @@ log() {
 
 fix_if_enabled() {
   if $FIX_MODE && ! $DRY_RUN; then
-    eval "$1" && echo -e "       ${BLUE}[FIXED]${NC} $2"
+    if eval "$1"; then
+      echo -e "       ${BLUE}[FIXED]${NC} $2"
+    else
+      echo -e "       ${YELLOW}[NOT FIXED]${NC} $2: the command failed"
+    fi
   fi
 }
 
@@ -116,7 +121,7 @@ else
 fi
 
 # 1.1.3 Sticky bit on world-writable directories
-STICKY_FAIL=$(find / -xdev -type d \( -perm -0002 -a ! -perm -1000 \) 2>/dev/null | head -20)
+STICKY_FAIL=$(find / -xdev -type d \( -perm -0002 -a ! -perm -1000 \) 2>/dev/null | head -20 || true)
 if [[ -z "$STICKY_FAIL" ]]; then
   log 1 "1.1.3" "Ensure sticky bit is set on all world-writable directories" "PASS"
 else
@@ -171,7 +176,7 @@ echo -e "\n${BLUE}=== Section 4: Access Control ===${NC}"
 
 # 4.1 Password policy
 if command -v pwquality >/dev/null 2>&1 || [[ -f /etc/security/pwquality.conf ]]; then
-  MINLEN=$(grep -E "^minlen" /etc/security/pwquality.conf 2>/dev/null | awk '{print $3}')
+  MINLEN=$(grep -E "^minlen" /etc/security/pwquality.conf 2>/dev/null | awk -F= '{print $2}' | tr -d ' ' || true)
   if [[ -n "$MINLEN" && "$MINLEN" -ge 14 ]]; then
     log 1 "4.1.1" "Ensure password minimum length is 14+" "PASS"
   else
@@ -189,8 +194,8 @@ else
   log 1 "4.2.1" "Ensure only root has UID 0" "FAIL" "Additional UID 0 accounts: ${ROOT_ACCOUNTS}"
 fi
 
-# 4.3 No empty passwords
-EMPTY_PASS=$(awk -F: '($2 == "" || $2 == "!!" || $2 == "*") && $1 != "root" { print $1 }' /etc/shadow 2>/dev/null || true)
+# 4.3 No empty passwords. "*", "!" and "!!" mean that password login is locked, not that the password is empty.
+EMPTY_PASS=$(awk -F: '$2 == "" { print $1 }' /etc/shadow 2>/dev/null || true)
 if [[ -z "$EMPTY_PASS" ]]; then
   log 1 "4.3.1" "Ensure no accounts have empty passwords" "PASS"
 else
@@ -255,7 +260,7 @@ else
 fi
 
 if [[ -f /etc/audit/auditd.conf ]]; then
-  MAX_LOG=$(grep -E "^max_log_file_action" /etc/audit/auditd.conf | awk -F= '{print $2}' | tr -d ' ')
+  MAX_LOG=$(grep -E "^max_log_file_action" /etc/audit/auditd.conf | awk -F= '{print $2}' | tr -d ' ' || true)
   if [[ "${MAX_LOG,,}" == "keep_logs" || "${MAX_LOG,,}" == "rotate" ]]; then
     log 1 "6.2.2" "Ensure audit log storage is configured" "PASS"
   else
