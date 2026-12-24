@@ -205,6 +205,18 @@ def _is_secret_value(value: str, quoted: bool) -> bool:
     return len(words) < 4 or sum(len(w) <= 3 for w in words) < 2
 
 
+_NRIC_WEIGHTS = (2, 7, 6, 5, 4, 3, 2)
+_NRIC_TABLES = {"S": "JZIHGFEDCBA", "T": "JZIHGFEDCBA", "F": "XWUTRQPNMLK", "G": "XWUTRQPNMLK"}
+
+
+def _nric_ok(value: str) -> bool:
+    """Singapore NRIC/FIN: weighted sum of the seven digits, offset 4 for T and G, then a check letter."""
+    total = sum(int(d) * w for d, w in zip(value[1:8], _NRIC_WEIGHTS))
+    if value[0] in "TG":
+        total += 4
+    return _NRIC_TABLES[value[0]][total % 11] == value[8]
+
+
 def _checked_value(rule: dict, value: str, before: str) -> str:
     """The part of a match that passes the rule's checksum, or "" if it does not."""
     if rule.get("luhn") and not _luhn_ok(value):
@@ -212,6 +224,8 @@ def _checked_value(rule: dict, value: str, before: str) -> str:
     if rule.get("gstin_checksum") and not _gstin_ok(value):
         return ""
     if rule.get("aadhaar_checksum") and not _aadhaar_ok(value, before):
+        return ""
+    if rule.get("nric_checksum") and not _nric_ok(value):
         return ""
     if rule.get("iban_checksum"):
         return _iban_prefix(value)
@@ -277,7 +291,7 @@ _INVISIBLE_RE = re.compile(f"[{_INVISIBLE}]+")
 _WORDS_RE = re.compile(r"[^\s\"'`=:(\[,>]+")
 _DASHED_RE = re.compile(r"(?<![\w-])\w{2,10}(?:-\w{1,10}){2,}(?![\w-])")
 _MAX_GROUP = 10          # longest group size recognised, as in "AKIA3E97FQ MNWSA1NVTE"
-_MIN_SECRET = 10         # the shortest format, a PAN
+_MIN_SECRET = 9          # the shortest formats, a PAN or a Singapore NRIC
 _MAX_SECRET = 200
 # Formats that contain ordinary words or punctuation, so gluing words together could produce them
 _NOT_GROUPED = {"basic-auth-url", "slack-webhook", "private-key-block"}
@@ -393,9 +407,9 @@ def _cut(text: str, start: int, stop: int, cuts: List[Tuple[int, int]]) -> Tuple
     return "".join(parts), origin
 
 
-_BASE64_RE = re.compile(r"[A-Za-z0-9+/_-]{13,}={0,2}")
-_PATH_PART_RE = re.compile(r"[^/]{13,}")
-_HEX_TEXT_RE = re.compile(r"(?<![0-9A-Za-z])(?:0x)?((?:[0-9a-fA-F]{2}){10,})(?![0-9A-Za-z])")
+_BASE64_RE = re.compile(r"[A-Za-z0-9+/_-]{12,}={0,2}")
+_PATH_PART_RE = re.compile(r"[^/]{12,}")
+_HEX_TEXT_RE = re.compile(r"(?<![0-9A-Za-z])(?:0x)?((?:[0-9a-fA-F]{2}){9,})(?![0-9A-Za-z])")
 _PRINTABLE_RE = re.compile(rb"[\t\r\n -~]*")
 _PERCENT_RE = re.compile(r"%[2-7][0-9A-Fa-f]")
 _MAX_DECODE = 65_536     # characters decoded per token

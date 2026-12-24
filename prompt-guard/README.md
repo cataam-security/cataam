@@ -129,6 +129,18 @@ python3 -m promptguard.cli push --input evidence.jsonl
 
 ---
 
+## Detected national IDs
+
+Prompt Guard validates national identifiers with their published structure and check digits, so look-alikes are not flagged:
+
+| Country | Format | Rule id |
+|---|---|---|
+| United Kingdom | National Insurance number: two prefix letters (not `BG`, `GB`, `NK`, `KN`, `TN`, `NT`, `ZZ`), six digits and suffix `A`–`D`, with or without spaces (`QQ 12 34 56 C`) | `uk-nino` |
+| United Arab Emirates | Emirates ID `784-YYYY-NNNNNNN-C`, validated by its Luhn check digit | `ae-emirates-id` |
+| Singapore | NRIC/FIN: `S`/`T`/`F`/`G` + seven digits + the weighted check letter | `sg-nric` |
+
+---
+
 ## Contributing — detection rules are the flywheel
 
 The highest-leverage contribution is **detection rules**. Add a pattern to [`promptguard/rules.json`](./promptguard/rules.json) — no code changes needed — and a test case. New secret formats, regional PII, and framework-mapping refinements are all welcome. See [ARCHITECTURE.md → Rule packs](./ARCHITECTURE.md#rule-packs) and the repo [CONTRIBUTING.md](../CONTRIBUTING.md).

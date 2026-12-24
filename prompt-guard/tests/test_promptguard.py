@@ -204,6 +204,47 @@ def test_order_and_account_numbers_are_not_aadhaar():
     assert det.scan(f"KYC for this order needs {n}")[0].rule_id == "in-aadhaar"
 
 
+def test_detects_uk_nino_and_rejects_bad_prefixes():
+    det = Detector()
+    for shown in ("QQ 12 34 56 C", "QQ123456C", "AB 12 34 56 A", "CE123456D", "JX 12 34 56 B"):
+        text = f"my nino is {shown}, thanks"
+        hits = [f for f in det.scan(text) if f.rule_id == "uk-nino"]
+        assert [(f.match, f.category, f.severity) for f in hits] == [(shown, "pii", "HIGH")], shown
+        assert shown not in Engine().inspect(text).redacted
+    for bad in ("BG123456C", "GB 12 34 56 A", "NK123456A", "KN 12 34 56 A", "TN123456A", "NT123456A",
+                "ZZ 12 34 56 A", "QQ123456E", "QQ12345C", "QQ 12 34 56 CC", "XQQ123456C"):
+        assert [f for f in det.scan(f"my nino is {bad}, thanks") if f.rule_id == "uk-nino"] == [], bad
+
+
+def test_detects_emirates_id_with_luhn_check():
+    det = Detector()
+    body = "784" + "1990" + "1234567"
+    eid = next(body + c for c in string.digits if _luhn_ok(body + c))
+    for shown in (f"{eid[:3]}-{eid[3:7]}-{eid[7:14]}-{eid[14]}", eid, f"{eid[:3]} {eid[3:7]} {eid[7:14]} {eid[14]}"):
+        text = f"my emirates id is {shown}, thanks"
+        hits = [f for f in det.scan(text) if f.rule_id == "ae-emirates-id"]
+        assert [(f.match, f.category, f.severity) for f in hits] == [(shown, "pii", "HIGH")], shown
+        assert shown not in Engine().inspect(text).redacted
+    wrong = eid[:-1] + str((int(eid[-1]) + 1) % 10)
+    for bad in (f"{wrong[:3]}-{wrong[3:7]}-{wrong[7:14]}-{wrong[14]}", "785-1990-1234567-1", "784-1990-123456-1",
+                "784-1990-1234567-12"):
+        assert [f for f in det.scan(f"my emirates id is {bad}, thanks") if f.rule_id == "ae-emirates-id"] == [], bad
+
+
+def test_detects_singapore_nric_fin_with_checksum():
+    det = Detector()
+    # S0000001I to S0000007H are the first seven NRIC numbers issued in Singapore
+    for shown in ("S0000001I", "S0000002G", "S0000003E", "S0000004C", "S0000005A", "S0000006Z", "S0000007H",
+                  "S1234567D", "F1234567N", "T1234567J", "G1234567X"):
+        text = f"my nric is {shown}, thanks"
+        hits = [f for f in det.scan(text) if f.rule_id == "sg-nric"]
+        assert [(f.match, f.category, f.severity) for f in hits] == [(shown, "pii", "HIGH")], shown
+        assert shown not in Engine().inspect(text).redacted
+    for bad in ("S1234567A", "T1234567A", "F1234567A", "G1234567A", "A1234567D", "S123456D", "S12345678D",
+                "M1234567A"):
+        assert [f for f in det.scan(f"my nric is {bad}, thanks") if f.rule_id == "sg-nric"] == [], bad
+
+
 def _iban(rng, country):
     body = "".join(rng.choice(string.digits) for _ in range(_IBAN_LENGTHS[country] - 4))
     number = int("".join(str(int(c, 36)) for c in body + country + "00"))
@@ -274,7 +315,7 @@ def test_requires_never_hides_a_match():
         "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0In0.c2lnbmF0dXJl", "-----BEGIN EC PRIVATE KEY-----", "sk-ant-" + "a1" * 12,
         "Passwd: correcthorse", "client-secret=abcdefgh", "ASIA" + "A1" * 8, "auth_token: abcdefgh1",
         _make_synthetic_gstin("27AAAPZ1234K1Z"), "AAAPZ1234K", "123-45-6789", "415-555-0132", "4111 1111 1111 1111",
-        "2341 2341 2346",
+        "2341 2341 2346", "784-1990-1234567-6", "S1234567D",
         "npm_token=a8f5f167f44f4964e6c998", "- name: DB_PASSWORD\n  value: abcdefgh1",
         'variable "db_password" {\n  default = "abcdefgh1"\n}', "login --password abcdefgh1", "Authorization: Basic YWRtaW46aHVudGVyMg==", "my password is abcdefgh1",
         "<password>abcdefgh1</password>", "machine a.b login c password abcdefgh1", "curl -u bob:abcdefgh1 https://a.b",
