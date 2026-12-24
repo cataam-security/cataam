@@ -650,6 +650,38 @@ def test_other_long_numbers_and_file_names_are_not_personal_data():
     assert [f.match for f in Detector().scan("mail digit@github.com or it@acme.co.uk")] == ["digit@github.com", "it@acme.co.uk"]
 
 
+def test_ascii_string_escaped_provider_keys_are_redacted_whole():
+    key = "AKIAIOSFODNN7EXAMPLE"
+    escaped_forms = (
+        key[:4] + r"\u0049" + key[5:],
+        key[:4] + r"\x49" + key[5:],
+        key[:4] + r"\U00000049" + key[5:],
+        "".join(rf"\u{ord(char):04x}" for char in key),
+        "".join(rf"\x{ord(char):02x}" for char in key),
+    )
+
+    for escaped in escaped_forms:
+        text = f'config = "{escaped}"'
+        findings = [f for f in Detector().scan(text) if f.rule_id == "aws-access-key-id"]
+        assert len(findings) == 1, (escaped, findings)
+        assert findings[0].match == escaped
+        assert findings[0].detail == "ascii-escaped"
+
+        result = Engine().inspect(text)
+        assert escaped not in result.redacted
+        assert Engine.restore(result.redacted, result.vault) == text
+
+
+def test_ascii_string_escapes_without_secrets_are_not_flagged():
+    samples = (
+        r'print("\u0048ello\x20world")',
+        r'example = "\u006b is a letter escape, not a credential"',
+        r'literal = "\\u0041"',
+    )
+    for text in samples:
+        assert Detector().scan(text) == [], text
+
+
 if __name__ == "__main__":
     for name, fn in list(globals().items()):
         if name.startswith("test_"):

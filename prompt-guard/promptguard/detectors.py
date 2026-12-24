@@ -402,6 +402,41 @@ _MAX_DECODE = 65_536     # characters decoded per token
 _MAX_DECODE_DEPTH = 3    # base64 inside base64 inside base64
 
 
+_ASCII_ESCAPE_RE = re.compile(r"(?<!\\)\\(?:u([0-9a-fA-F]{4})|U([0-9a-fA-F]{8})|x([0-9a-fA-F]{2}))")
+
+
+def _ascii_escape_view(text: str) -> Tuple[str, Optional[List[Tuple[int, int]]]]:
+    """Decode ASCII Python/JSON string escapes while preserving source spans."""
+    if "\\" not in text:
+        return text, None
+
+    parts: List[str] = []
+    origin: List[Tuple[int, int]] = []
+    last = 0
+    changed = False
+
+    for match in _ASCII_ESCAPE_RE.finditer(text):
+        digits = next(group for group in match.groups() if group is not None)
+        value = int(digits, 16)
+        # Secrets are ASCII. Keep non-ASCII and non-whitespace control escapes untouched.
+        if value > 0x7F or not (0x20 <= value <= 0x7E or value in (0x09, 0x0A, 0x0D)):
+            continue
+
+        parts.append(text[last:match.start()])
+        origin.extend((i, i + 1) for i in range(last, match.start()))
+        parts.append(chr(value))
+        origin.append((match.start(), match.end()))
+        last = match.end()
+        changed = True
+
+    if not changed:
+        return text, None
+
+    parts.append(text[last:])
+    origin.extend((i, i + 1) for i in range(last, len(text)))
+    return "".join(parts), origin
+
+
 def _printable(data: bytes) -> str:
     """data as text, or "" when it is binary, as images, hashes and compressed data are."""
     return data.decode("ascii") if _PRINTABLE_RE.fullmatch(data) else ""
@@ -490,6 +525,18 @@ class Detector:
         findings = _merge(findings, list(self._scan_joints(folded)), extend=True)
         findings = _merge(findings, list(self._scan_wraps(folded)), extend=True)
         findings = _merge(findings, list(self._scan_encoded(folded)), extend=True)
+        escaped, escaped_origin = _ascii_escape_view(folded)
+        if escaped_origin is not None:
+            escaped_findings = self._scan_plain(escaped, entropy=False)
+            for finding in escaped_findings:
+                if finding.end <= finding.start or finding.end > len(escaped_origin):
+                    continue
+                start = escaped_origin[finding.start][0]
+                end = escaped_origin[finding.end - 1][1]
+                finding.start, finding.end = start, end
+                finding.match = folded[start:end]
+                finding.detail = "ascii-escaped"
+            findings = _merge(findings, escaped_findings, extend=True)
         if folded != plain:
             findings = _merge(findings, self._scan_folded(plain, folded), extend=True)
         if folded is not text:
