@@ -140,7 +140,7 @@ Beyond the core cloud, AI-provider and payment keys, Prompt Guard recognises the
 | PyPI | `pypi-` + 30 or more base64url characters, including a digit | `pypi-token` |
 | Datadog | 32-hex API key or 40-hex app key next to `DD_API_KEY` / `DD_APP_KEY` / `datadog_*_key` | `datadog-api-key`, `datadog-app-key` |
 | DigitalOcean | `dop_v1_` / `doo_v1_` / `dor_v1_` + 64 hex | `digitalocean-token` |
-| Mailgun | `key-` + 32 hex | `mailgun-api-key` |
+| Mailgun | `key-` + 32 alphanumerics | `mailgun-api-key` |
 
 Placeholders whose body is a single repeated character (`hf_xxxx…`, `DD_API_KEY=0000…`) are ignored.
 

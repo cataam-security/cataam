@@ -108,7 +108,7 @@ NEW_PROVIDER_SAMPLES = [
     ("npm-token", "npm Access Token", "npm_" + "aB3dE5fG7hI9jK1lM2nO4pQ6rS8tU0vW2xY4"),
     ("pypi-token", "PyPI API Token", "pypi-AgEIcHlwaS5vcmc" + "aB3dE5fG7hI9jK1lM2nO4pQ6rS8tU0vW2xY4z6A8b"),
     ("digitalocean-token", "DigitalOcean API Token", "dop_v1_" + "0123456789abcdef" * 4),
-    ("mailgun-api-key", "Mailgun API Key", "key-" + "0123456789abcdef" * 2),
+    ("mailgun-api-key", "Mailgun API Key", "key-" + "a1b2c3d4e5f6g7h8i9j0k1l2m3n4o5p6"),
 ]
 DATADOG_API_KEY = "0123456789abcdef" * 2
 DATADOG_APP_KEY = DATADOG_API_KEY + "01234567"
