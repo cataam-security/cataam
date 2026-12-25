@@ -402,6 +402,117 @@ _MAX_DECODE = 65_536     # characters decoded per token
 _MAX_DECODE_DEPTH = 3    # base64 inside base64 inside base64
 
 
+_ASCII_ESCAPE_RE = re.compile(r"(?<!\\)\\(?:u([0-9a-fA-F]{4})|U([0-9a-fA-F]{8})|x([0-9a-fA-F]{2}))")
+
+
+def _ascii_escape_view(text: str) -> Tuple[str, Optional[List[Tuple[int, int]]]]:
+    """Decode ASCII Python/JSON string escapes while preserving source spans."""
+    if "\\" not in text:
+        return text, None
+
+    parts: List[str] = []
+    origin: List[Tuple[int, int]] = []
+    last = 0
+    changed = False
+
+    for match in _ASCII_ESCAPE_RE.finditer(text):
+        digits = next(group for group in match.groups() if group is not None)
+        value = int(digits, 16)
+        # Secrets are ASCII. Keep non-ASCII and non-whitespace control escapes untouched.
+        if value > 0x7F or not (0x20 <= value <= 0x7E or value in (0x09, 0x0A, 0x0D)):
+            continue
+
+        parts.append(text[last:match.start()])
+        origin.extend((i, i + 1) for i in range(last, match.start()))
+        parts.append(chr(value))
+        origin.append((match.start(), match.end()))
+        last = match.end()
+        changed = True
+
+    if not changed:
+        return text, None
+
+    parts.append(text[last:])
+    origin.extend((i, i + 1) for i in range(last, len(text)))
+    return "".join(parts), origin
+
+
+
+
+_HTML_ENTITY_RE = re.compile(r"&#(?:[0-9]{1,7}|[xX][0-9a-fA-F]{1,6});")
+_CHR_CALL_RE = re.compile(r"chr\s*\(\s*([0-9]{1,3})\s*\)")
+_CHR_RUN_RE = re.compile(
+    r"(?<![A-Za-z0-9_.])chr\s*\(\s*[0-9]{1,3}\s*\)"
+    r"(?:\s*\+\s*chr\s*\(\s*[0-9]{1,3}\s*\)){9,199}"
+    r"(?![A-Za-z0-9_.])"
+)
+_JS_CHARCODE_RE = re.compile(
+    r"(?<![A-Za-z0-9_.])String\s*\.\s*fromCharCode\s*"
+    r"\(\s*[0-9]{1,3}(?:\s*,\s*[0-9]{1,3}){9,199}\s*\)"
+    r"(?![A-Za-z0-9_.])"
+)
+_COMMA_CHARS_RE = re.compile(
+    r"(?<![A-Za-z0-9])[A-Za-z0-9]"
+    r"(?:(?:[ \t]*,[ \t]*|[ \t]*\r?\n[ \t]*)[A-Za-z0-9])"
+    r"{9,199}(?![A-Za-z0-9])"
+)
+
+
+def _mapped_character_view(text, pattern, decoder):
+    """Decode selected ASCII representations while retaining original source spans."""
+    parts, origin = [], []
+    last = 0
+    changed = False
+
+    for match in pattern.finditer(text):
+        decoded = decoder(match)
+        if not decoded or len(decoded) > _MAX_SECRET:
+            continue
+
+        parts.append(text[last:match.start()])
+        origin.extend((i, i + 1) for i in range(last, match.start()))
+        parts.append(decoded)
+        origin.extend((match.start(), match.end()) for _ in decoded)
+        last = match.end()
+        changed = True
+
+    if not changed:
+        return text, None
+
+    parts.append(text[last:])
+    origin.extend((i, i + 1) for i in range(last, len(text)))
+    return "".join(parts), origin
+
+
+def _ascii_codes(values):
+    codes = [int(value) for value in values]
+    if not codes or any(value < 0x20 or value > 0x7E for value in codes):
+        return ""
+    return "".join(chr(value) for value in codes)
+
+
+def _decode_html_entity(match):
+    raw = match.group()[2:-1]
+    if raw[:1].lower() == "x":
+        return _ascii_codes([int(raw[1:], 16)])
+    return _ascii_codes([int(raw, 10)])
+
+
+def _decode_chr_run(match):
+    return _ascii_codes(_CHR_CALL_RE.findall(match.group()))
+
+
+def _decode_js_charcode(match):
+    return _ascii_codes(re.findall(r"[0-9]{1,3}", match.group()))
+
+
+def _decode_comma_chars(match):
+    return "".join(re.findall(r"[A-Za-z0-9]", match.group()))
+
+
+def _decode_comma_chars_reversed(match):
+    return _decode_comma_chars(match)[::-1]
+
 def _printable(data: bytes) -> str:
     """data as text, or "" when it is binary, as images, hashes and compressed data are."""
     return data.decode("ascii") if _PRINTABLE_RE.fullmatch(data) else ""
@@ -490,6 +601,41 @@ class Detector:
         findings = _merge(findings, list(self._scan_joints(folded)), extend=True)
         findings = _merge(findings, list(self._scan_wraps(folded)), extend=True)
         findings = _merge(findings, list(self._scan_encoded(folded)), extend=True)
+        escaped, escaped_origin = _ascii_escape_view(folded)
+        if escaped_origin is not None:
+            escaped_findings = self._scan_plain(escaped, entropy=False)
+            for finding in escaped_findings:
+                if finding.end <= finding.start or finding.end > len(escaped_origin):
+                    continue
+                start = escaped_origin[finding.start][0]
+                end = escaped_origin[finding.end - 1][1]
+                finding.start, finding.end = start, end
+                finding.match = folded[start:end]
+                finding.detail = "ascii-escaped"
+            findings = _merge(findings, escaped_findings, extend=True)
+
+        character_views = (
+            (_HTML_ENTITY_RE, _decode_html_entity, "html-entity"),
+            (_CHR_RUN_RE, _decode_chr_run, "python-chr"),
+            (_JS_CHARCODE_RE, _decode_js_charcode, "javascript-charcode"),
+            (_COMMA_CHARS_RE, _decode_comma_chars, "comma-separated"),
+            (_COMMA_CHARS_RE, _decode_comma_chars_reversed, "comma-separated-reversed"),
+        )
+        for pattern, decoder, detail in character_views:
+            view, source = _mapped_character_view(folded, pattern, decoder)
+            if source is None:
+                continue
+            disguised = self._scan_plain(view, entropy=False)
+            for finding in disguised:
+                if finding.end <= finding.start or finding.end > len(source):
+                    continue
+                start = source[finding.start][0]
+                end = source[finding.end - 1][1]
+                finding.start, finding.end = start, end
+                finding.match = folded[start:end]
+                finding.detail = detail
+            findings = _merge(findings, disguised, extend=True)
+
         if folded != plain:
             findings = _merge(findings, self._scan_folded(plain, folded), extend=True)
         if folded is not text:

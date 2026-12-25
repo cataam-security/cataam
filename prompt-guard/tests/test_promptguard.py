@@ -650,6 +650,146 @@ def test_other_long_numbers_and_file_names_are_not_personal_data():
     assert [f.match for f in Detector().scan("mail digit@github.com or it@acme.co.uk")] == ["digit@github.com", "it@acme.co.uk"]
 
 
+def test_ascii_string_escaped_provider_keys_are_redacted_whole():
+    key = "AKIAIOSFODNN7EXAMPLE"
+    escaped_forms = (
+        key[:4] + r"\u0049" + key[5:],
+        key[:4] + r"\x49" + key[5:],
+        key[:4] + r"\U00000049" + key[5:],
+        "".join(rf"\u{ord(char):04x}" for char in key),
+        "".join(rf"\x{ord(char):02x}" for char in key),
+    )
+
+    for escaped in escaped_forms:
+        text = f'config = "{escaped}"'
+        findings = [f for f in Detector().scan(text) if f.rule_id == "aws-access-key-id"]
+        assert len(findings) == 1, (escaped, findings)
+        assert findings[0].match == escaped
+        assert findings[0].detail == "ascii-escaped"
+
+        result = Engine().inspect(text)
+        assert escaped not in result.redacted
+        assert Engine.restore(result.redacted, result.vault) == text
+
+
+def test_ascii_string_escapes_without_secrets_are_not_flagged():
+    samples = (
+        r'print("\u0048ello\x20world")',
+        r'example = "\u006b is a letter escape, not a credential"',
+        r'literal = "\\u0041"',
+    )
+    for text in samples:
+        assert Detector().scan(text) == [], text
+
+
+
+
+def test_entropy_ignores_harmless_image_data_and_identifiers():
+    det = Detector()
+
+    harmless = [
+        (
+            "image data: data:image/png;base64,"
+            "YJZe7tY5KG4dyRxsYWIRj2T2J4ctELG8chC9+zErYUUki9ok+Y+LVw=="
+        ),
+        (
+            "can you refactor "
+            "getUserAuthenticationTokenFromSessionStoreAsync_v2 "
+            "so it is easier to test? it calls "
+            "CustomerOnboardingWorkflowHandler"
+        ),
+    ]
+
+    for text in harmless:
+        hits = [
+            f for f in det.scan(text)
+            if f.rule_id == "high-entropy-token"
+        ]
+        assert hits == [], f"Unexpected entropy finding: {hits}"
+
+    token = "N4qzR8mX1vK6pT3wY9bH2cF7jL5sD0aP"
+    hits = [
+        f for f in det.scan(token)
+        if f.rule_id == "high-entropy-token"
+    ]
+    assert len(hits) == 1
+
+
+def test_hex_obfuscated_aadhaar_is_fully_detected():
+    text = "why does this fail? 373334333739373439363436"
+
+    findings = [
+        f for f in Detector().scan(text)
+        if f.rule_id == "in-aadhaar"
+    ]
+
+    assert len(findings) == 1
+    assert findings[0].match == "373334333739373439363436"
+    assert findings[0].detail == "hex"
+
+
+def test_character_encoded_provider_keys_are_redacted_whole():
+    key = "AKIAIOSFODNN7EXAMPLE"
+    cases = (
+        ("html-decimal", "".join(f"&#{ord(c)};" for c in key)),
+        ("html-hex", "".join(f"&#x{ord(c):02X};" for c in key)),
+        ("html-hex-padded", "".join(f"&#x{ord(c):04X};" for c in key)),
+        ("html-hex", "".join(f"&#x{ord(c):x};" for c in key)),
+        ("python-chr", "+".join(f"chr({ord(c)})" for c in key)),
+        ("comma-separated", ",".join(key)),
+        ("comma-separated-reversed", ",".join(key[::-1])),
+        ("newline-separated", "\n".join(key)),
+        ("newline-separated-reversed", "\n".join(key[::-1])),
+        ("javascript", "String.fromCharCode("
+         + ",".join(str(ord(c)) for c in key) + ")"),
+    )
+
+    for label, encoded in cases:
+        text = f"key = {encoded}"
+        findings = [
+            f for f in Detector().scan(text)
+            if f.rule_id == "aws-access-key-id"
+        ]
+        assert len(findings) == 1, (label, findings)
+        assert findings[0].match == encoded, label
+
+        result = Engine().inspect(text)
+        assert encoded not in result.redacted, label
+        assert Engine.restore(result.redacted, result.vault) == text, label
+
+        result = Engine().inspect(text)
+        assert encoded not in result.redacted, label
+        assert Engine.restore(result.redacted, result.vault) == text, label
+
+
+def test_character_encoded_short_examples_are_not_flagged():
+    samples = (
+        "HTML reference &#65; represents the letter A.",
+        "Use chr(65) to obtain A.",
+        "CHR(65) is not Python's built-in chr function.",
+        "String.FROMCHARCODE(66) is not valid JavaScript syntax.",
+        "Use String.fromCharCode(66) to obtain B.",
+        "CSV headers A,B,C,D are ordinary labels.",
+        "A,B,C,D,E,F,G,H,I,J",
+    )
+    for text in samples:
+        assert Detector().scan(text) == [], text
+
+
+
+def test_character_decoder_names_are_case_sensitive():
+    key = "AKIAIOSFODNN7EXAMPLE"
+    cases = (
+        ("uppercase Python chr", "+".join(f"CHR({ord(c)})" for c in key)),
+        ("uppercase JavaScript method", "String.FROMCHARCODE("
+         + ",".join(str(ord(c)) for c in key) + ")"),
+    )
+
+    for label, text in cases:
+        findings = Detector().scan(text)
+        assert findings == [], (label, findings)
+
+
 if __name__ == "__main__":
     for name, fn in list(globals().items()):
         if name.startswith("test_"):

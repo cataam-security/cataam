@@ -131,7 +131,7 @@ python3 -m promptguard.cli push --input evidence.jsonl
 
 ## Contributing — detection rules are the flywheel
 
-The highest-leverage contribution is **detection rules**. Add a pattern to [`promptguard/rules.json`](./promptguard/rules.json) — no code changes needed — and a test case. New secret formats, regional PII, and framework-mapping refinements are all welcome. See [ARCHITECTURE.md → Rule packs](./ARCHITECTURE.md#rule-packs) and the repo [CONTRIBUTING.md](../CONTRIBUTING.md).
+The highest-leverage contribution is **detection rules**. Add a pattern to [`promptguard/rules.json`](./promptguard/rules.json) — no code changes needed — and a test case. New secret formats, regional PII, and framework-mapping refinements are all welcome. See [ARCHITECTURE.md → Rule packs](./ARCHITECTURE.md#rule-packs) and the repo [CONTRIBUTING.md](../CONTRIBUTING.md). The scanner also recognises ASCII credentials represented with Python/JSON string escapes (`\uXXXX`, `\UXXXXXXXX`, and `\xHH`) and redacts the original escaped span.
 
 ```bash
 python3 tests/test_promptguard.py     # run the tests

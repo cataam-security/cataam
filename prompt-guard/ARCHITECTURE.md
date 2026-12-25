@@ -105,3 +105,13 @@ severe — see [../SECURITY.md](../SECURITY.md) for disclosure.
   path; org policy + allow/deny lists.
 - **Cataam integration:** one-click import of the evidence JSONL to latch `ai_egress_control` events
   as audit evidence against an ISO 42001 / NIST AI RMF control in the Cataam platform.
+
+## Regression coverage
+
+The regression tests in tests/test_promptguard.py cover:
+
+- Hex-encoded Aadhaar detection and complete encoded-token redaction.
+- Entropy false-positive handling for Base64 data URLs and long CamelCase identifiers.
+- Genuine synthetic high-entropy tokens remaining detectable after harmless-token filtering.
+
+Run the complete test suite from the repository root with: python -m pytest -q
