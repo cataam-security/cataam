@@ -55,6 +55,7 @@ A rule in `rules.json`:
   `"four_digits": true` does the same for rules that need four digits in a row.
 - `"aadhaar_checksum": true` post-validates 12-digit numbers with Verhoeff. One random number in ten
   passes, so an unspaced number introduced as an order, tracking or account id is also ignored.
+- `"nric_checksum": true` verifies the weighted check letter of a Singapore NRIC/FIN (`S`/`T`/`F`/`G`).
 - `"assigned_value": true` drops placeholders (`${DB_PASSWORD}`, `<your-key>`), function calls, references and
   descriptions, so a rule can match on the name and still ignore values that are not secrets.
 - `"github_checksum": true` checks the CRC32 that classic GitHub tokens end in, so made-up examples and
