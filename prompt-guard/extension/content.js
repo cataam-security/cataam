@@ -86,22 +86,26 @@ async function guard(el) {
   }
 }
 
+// Both listeners below re-send the user's action once the text is redacted. That second event reaches them
+// too, so they only act on events from the user (isTrusted). Otherwise nothing would ever be sent.
+
 // Intercept Enter-to-send (capture phase, before the site handles it)
 document.addEventListener("keydown", async (e) => {
-  if (e.key === "Enter" && !e.shiftKey) {
+  if (e.isTrusted && e.key === "Enter" && !e.shiftKey && !e.isComposing) {
     const el = findInput();
     if (el && (e.target === el || el.contains(e.target))) {
       e.stopImmediatePropagation();
       e.preventDefault();
       await guard(el);
       // re-dispatch a clean Enter so the site sends the now-redacted text
-      el.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+      el.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
     }
   }
 }, true);
 
 // Intercept the Send button (best-effort)
 document.addEventListener("click", async (e) => {
+  if (!e.isTrusted) return;
   const btn = e.target.closest('button[data-testid="send-button"], button[aria-label*="Send" i]');
   if (btn) {
     const el = findInput();
