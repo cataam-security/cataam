@@ -83,6 +83,8 @@ Options:
 python cve-scanner.py --product "apache httpd" --version 2.4.51 --severity HIGH --output findings.json
 ```
 
+`--version` keeps the CVEs whose affected versions, as listed by NVD, include it. New CVEs often have no such list yet. They are kept and counted in the output, so check them by hand.
+
 ---
 
 ## cloud-posture-check.py
