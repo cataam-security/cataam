@@ -55,7 +55,7 @@ def cmd_redact(args):
     if args.output:
         write_event(res.event, args.output)
     if args.vault and not res.vault.is_empty():
-        json.dump(res.vault._to_original, open(args.vault, "w"))   # for later restore
+        res.vault.save(args.vault)            # for later restore
     err(f"redacted {len(res.findings)} span(s); "
         + (f"vault -> {args.vault}" if args.vault else "vault not saved (use --vault)"))
     return 0
@@ -63,9 +63,7 @@ def cmd_redact(args):
 
 def cmd_restore(args):
     from .vault import Vault
-    v = Vault()
-    v._to_original = json.load(open(args.vault))
-    sys.stdout.write(v.restore(_read_stdin()))
+    sys.stdout.write(Vault.load(args.vault).restore(_read_stdin()))
     return 0
 
 
@@ -102,11 +100,7 @@ def cmd_push(args):
 
 def _load_vault(path):
     from .vault import Vault
-    v = Vault()
-    if path and os.path.exists(path):
-        v._to_original = json.load(open(path))
-        v._to_placeholder = {orig: ph for ph, orig in v._to_original.items()}
-    return v
+    return Vault.load(path) if path and os.path.exists(path) else Vault()
 
 
 def cmd_wrap(args):
@@ -154,13 +148,17 @@ def cmd_wrap(args):
         if out_path:
             write_event(event, out_path)
         if not vault.is_empty():
-            json.dump(vault._to_original, open(vault_path, "w"))
+            vault.save(vault_path)
 
     # 3) run the real LLM CLI; restore placeholders in its output, line by line (near-live)
-    proc = subprocess.Popen(
-        safe_cmd, text=True, bufsize=1,
-        stdin=(subprocess.PIPE if stdin_data is not None else None),
-        stdout=subprocess.PIPE, stderr=None)
+    try:
+        proc = subprocess.Popen(
+            safe_cmd, text=True, bufsize=1,
+            stdin=(subprocess.PIPE if stdin_data is not None else None),
+            stdout=subprocess.PIPE, stderr=None)
+    except FileNotFoundError:
+        err(f"promptguard: command not found: {cmd[0]}")
+        return 127
     if stdin_data is not None:
         try: proc.stdin.write(stdin_data); proc.stdin.close()
         except BrokenPipeError: pass
@@ -173,17 +171,18 @@ def cmd_wrap(args):
 _SHELL_SNIPPET = r"""# ── Cataam Prompt Guard — transparent secret redaction for terminal LLMs ──
 # Quick guarded one-shot question to any LLM CLI:
 ask()  { promptguard wrap -- "$@"; }
+# `wrap` starts the program itself, never these functions, so it needs no `command` in front.
 # Keep typing `claude` exactly as before — guard engages only for the one-shot/piped
 # path (where redaction is reliable); the interactive TUI runs untouched.
 claude() {
   if [ -t 0 ] && [[ "$*" != *"-p"* && "$*" != *"--print"* ]]; then
     command claude "$@"
   else
-    promptguard wrap --destination claude.ai -- command claude "$@"
+    promptguard wrap --destination claude.ai -- claude "$@"
   fi
 }
 # llm / ollama one-shots are always one-shot, so guard them wholesale:
-llm()    { promptguard wrap --destination "$1" -- command llm "$@"; }
+llm()    { promptguard wrap --destination "$1" -- llm "$@"; }
 """
 
 

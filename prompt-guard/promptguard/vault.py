@@ -7,6 +7,7 @@ nothing is persisted unless you explicitly snapshot it.
 """
 from __future__ import annotations
 
+import json
 import re
 from dataclasses import dataclass, field
 from typing import Dict
@@ -20,6 +21,23 @@ class Vault:
     _to_original: Dict[str, str] = field(default_factory=dict)   # placeholder -> original
     _to_placeholder: Dict[str, str] = field(default_factory=dict)  # original -> placeholder
     _counters: Dict[str, int] = field(default_factory=dict)
+
+    @classmethod
+    def load(cls, path: str) -> "Vault":
+        """A vault saved earlier. Numbering continues after the placeholders that are already in it."""
+        vault = cls()
+        with open(path, encoding="utf-8") as fh:
+            vault._to_original = json.load(fh)
+        for ph, original in vault._to_original.items():
+            vault._to_placeholder[original] = ph
+            m = _PLACEHOLDER_RE.fullmatch(ph)
+            if m:
+                vault._counters[m[1]] = max(vault._counters.get(m[1], 0), int(m[2]))
+        return vault
+
+    def save(self, path: str) -> None:
+        with open(path, "w", encoding="utf-8") as fh:
+            json.dump(self._to_original, fh)
 
     def placeholder_for(self, rule_id: str, original: str) -> str:
         """Stable placeholder per distinct value, so the same secret maps consistently."""
