@@ -61,6 +61,8 @@ A rule in `rules.json`:
   mistyped tokens are not reported. Fine-grained tokens (`github_pat_`) have no published check.
 - `"iban_checksum": true` checks the country's length and the mod-97 remainder, and trims a match that
   ran on into the next word.
+- `"not_placeholder": true` drops fixed-format tokens whose body is one repeated character
+  (`hf_xxxx…`, `npm_xxxx…`, `DD_API_KEY=0000…`), so documentation placeholders are not flagged.
 - Every rule also runs on text with invisible characters removed and lookalike letters (Cyrillic,
   Greek, fullwidth) replaced by ASCII ones. Rules whose pattern does not start
   with `(?i)` also run on words of equal length joined together, which finds a key typed as

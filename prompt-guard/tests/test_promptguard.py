@@ -103,6 +103,68 @@ def test_provider_names_clean_text_no_findings():
     assert f == []
 
 
+NEW_PROVIDER_SAMPLES = [
+    ("huggingface-token", "Hugging Face Token", "hf_" + "aB3dE5fG7hI9jK1lM2nO4pQ6rS8tU0vW2x"),
+    ("npm-token", "npm Access Token", "npm_" + "aB3dE5fG7hI9jK1lM2nO4pQ6rS8tU0vW2xY4"),
+    ("pypi-token", "PyPI API Token", "pypi-AgEIcHlwaS5vcmc" + "aB3dE5fG7hI9jK1lM2nO4pQ6rS8tU0vW2xY4z6A8b"),
+    ("digitalocean-token", "DigitalOcean API Token", "dop_v1_" + "0123456789abcdef" * 4),
+    ("mailgun-api-key", "Mailgun API Key", "key-" + "a1b2c3d4e5f6g7h8i9j0k1l2m3n4o5p6"),
+]
+DATADOG_API_KEY = "0123456789abcdef" * 2
+DATADOG_APP_KEY = DATADOG_API_KEY + "01234567"
+
+
+def test_detects_new_provider_tokens():
+    det = Detector()
+    for rule_id, label, token in NEW_PROVIDER_SAMPLES:
+        text = f"why does {token} fail?"
+        assert [(f.rule_id, f.label, f.match) for f in det.scan(text)] == [(rule_id, label, token)], token
+        assert token not in Engine().inspect(text).redacted
+    for text, rule_id, value in (
+        (f"DD_API_KEY={DATADOG_API_KEY}", "datadog-api-key", DATADOG_API_KEY),
+        (f'datadog_api_key = "{DATADOG_API_KEY}"', "datadog-api-key", DATADOG_API_KEY),
+        (f'{{"DD_API_KEY": "{DATADOG_API_KEY}"}}', "datadog-api-key", DATADOG_API_KEY),
+        (f"DD_APP_KEY={DATADOG_APP_KEY}", "datadog-app-key", DATADOG_APP_KEY),
+        (f"datadog_app_key: '{DATADOG_APP_KEY}'", "datadog-app-key", DATADOG_APP_KEY),
+    ):
+        assert [(f.rule_id, f.match) for f in det.scan(text)] == [(rule_id, value)], text
+        assert value not in Engine().inspect(text).redacted
+
+
+def test_new_provider_tokens_near_misses_are_not_flagged():
+    det = Detector()
+    hf, npm = "aB3dE5fG7hI9jK1lM2nO4pQ6rS8tU0vW2x", "aB3dE5fG7hI9jK1lM2nO4pQ6rS8tU0vW2xY4"
+    for rule_id, bad in (
+        ("huggingface-token", "hf_" + hf + "Z"), ("huggingface-token", "hf_" + hf[:-1]),
+        ("npm-token", "npm_" + npm + "z"), ("npm-token", "npm_" + npm[:-1]),
+        ("pypi-token", "pypi-" + "aB3dE5fG7hI9jK1lM2nO4"),
+        ("pypi-token", "pypi-" + "abcdefghijklmnopqrstuvwxyzabcdefghijkl"),
+        ("datadog-api-key", "DD_API_KEY=" + DATADOG_APP_KEY), ("datadog-api-key", "DD_API_KEY=" + DATADOG_API_KEY + "g"),
+        ("datadog-api-key", "api_key=" + DATADOG_API_KEY),
+        ("datadog-app-key", "DD_APP_KEY=" + DATADOG_API_KEY), ("datadog-app-key", "datadog_app_key=" + DATADOG_API_KEY + "0"),
+        ("digitalocean-token", "dop_v1_" + "0123456789abcdef" * 4 + "0"),
+        ("digitalocean-token", "dop_v1_" + "0123456789abcdef" * 3 + "0123456789abcde"),
+        ("mailgun-api-key", "key-" + DATADOG_API_KEY + "0"), ("mailgun-api-key", "key-" + DATADOG_API_KEY + "z"),
+        ("mailgun-api-key", "key-" + "0123456789abcde" * 2), ("mailgun-api-key", "monkey-" + DATADOG_API_KEY),
+    ):
+        assert [f for f in det.scan(bad) if f.rule_id == rule_id] == [], (rule_id, bad)
+
+
+def test_new_provider_placeholders_are_not_flagged():
+    det = Detector()
+    for text in (
+        "hf_" + "x" * 34, "npm_" + "x" * 36, "pypi-" + "x" * 50, "DD_API_KEY=" + "x" * 32,
+        "dop_v1_" + "0" * 64, "key-" + "0" * 32, "hf_xxxxxxxx", "npm_<your-token>", "pypi-<your-token>",
+        "DD_API_KEY=<your-key>",
+    ):
+        assert det.scan(text) == [], (text, det.scan(text))
+
+
+def test_new_provider_names_clean_text_no_findings():
+    f = Detector().scan("How do I publish a package to PyPI and npm, and use Hugging Face, Datadog, DigitalOcean and Mailgun?")
+    assert f == []
+
+
 def _make_synthetic_gstin(prefix14: str) -> str:
     alphabet = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ"
     factor, total = 1, 0
@@ -268,7 +330,8 @@ def test_random_secrets_are_still_caught_by_entropy():
 
 def test_requires_never_hides_a_match():
     """`requires` and `four_digits` only skip work: without them, every sample gives the same findings."""
-    samples = [SAMPLE] + [s for _, s in PROVIDER_SAMPLES] + [
+    samples = [SAMPLE] + [s for _, s in PROVIDER_SAMPLES] + [s for _, _, s in NEW_PROVIDER_SAMPLES] + [
+        f"DD_API_KEY={DATADOG_API_KEY}", f"DD_APP_KEY={DATADOG_APP_KEY}",
         "xoxb-1234567890-abcdef", "rk_test_" + "a1" * 12, "AIza" + "b2" * 17 + "c", "github_pat_" + "a1" * 18,
         "https://hooks.slack.com/services/T0/B0/xyz", "postgres://admin:hunter22@db/app",
         "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0In0.c2lnbmF0dXJl", "-----BEGIN EC PRIVATE KEY-----", "sk-ant-" + "a1" * 12,
