@@ -508,6 +508,67 @@ def _merge(plain: List[Finding], disguised: List[Finding], extend: bool = False)
     return [f for i, f in enumerate(plain) if i not in replaced] + kept
 
 
+_CHR_RUN_RE = re.compile(
+    r"(?<![A-Za-z0-9_.])chr\s*\(\s*[0-9]{1,3}\s*\)"
+    r"(?:\s*\+\s*chr\s*\(\s*[0-9]{1,3}\s*\)){9,199}"
+    r"(?![A-Za-z0-9_.])"
+)
+_JS_CHARCODE_RE = re.compile(
+    r"(?<![A-Za-z0-9_.])String\s*\.\s*fromCharCode\s*"
+    r"\(\s*[0-9]{1,3}(?:\s*,\s*[0-9]{1,3}){9,199}\s*\)"
+    r"(?![A-Za-z0-9_.])"
+)
+_COMMA_CHARS_RE = re.compile(
+    r"(?<![A-Za-z0-9])[A-Za-z0-9]"
+    r"(?:(?:[ \t]*,[ \t]*|[ \t]*\r?\n[ \t]*)[A-Za-z0-9])"
+    r"{9,199}(?![A-Za-z0-9])"
+)
+
+
+def _mapped_character_view(text, pattern, decoder):
+    parts, origin = [], []
+    last = 0
+    changed = False
+    for match in pattern.finditer(text):
+        decoded = decoder(match)
+        if not decoded or len(decoded) > _MAX_SECRET:
+            continue
+        parts.append(text[last:match.start()])
+        origin.extend((i, i + 1) for i in range(last, match.start()))
+        parts.append(decoded)
+        origin.extend((match.start(), match.end()) for _ in decoded)
+        last = match.end()
+        changed = True
+    if not changed:
+        return text, None
+    parts.append(text[last:])
+    origin.extend((i, i + 1) for i in range(last, len(text)))
+    return "".join(parts), origin
+
+
+def _ascii_codes(values):
+    codes = [int(value) for value in values]
+    if not codes or any(value < 0x20 or value > 0x7E for value in codes):
+        return ""
+    return "".join(chr(value) for value in codes)
+
+
+def _decode_chr_run(match):
+    return _ascii_codes(re.findall(r"[0-9]{1,3}", match.group()))
+
+
+def _decode_js_charcode(match):
+    return _ascii_codes(re.findall(r"[0-9]{1,3}", match.group()))
+
+
+def _decode_comma_chars(match):
+    return "".join(re.findall(r"[A-Za-z0-9]", match.group()))
+
+
+def _decode_comma_chars_reversed(match):
+    return _decode_comma_chars(match)[::-1]
+
+
 class Detector:
     """Compiled rule set. Construct once, reuse across scans."""
 
@@ -563,6 +624,27 @@ class Detector:
         findings = _merge(findings, list(self._scan_joints(folded)), extend=True)
         findings = _merge(findings, list(self._scan_wraps(folded)), extend=True)
         findings = _merge(findings, list(self._scan_encoded(folded)), extend=True)
+
+        character_views = (
+            (_CHR_RUN_RE, _decode_chr_run, "python-chr"),
+            (_JS_CHARCODE_RE, _decode_js_charcode, "javascript-charcode"),
+            (_COMMA_CHARS_RE, _decode_comma_chars, "comma-separated"),
+            (_COMMA_CHARS_RE, _decode_comma_chars_reversed, "comma-separated-reversed"),
+        )
+        for pattern, decoder, detail in character_views:
+            view, source = _mapped_character_view(folded, pattern, decoder)
+            if source is None:
+                continue
+            disguised = self._scan_plain(view, entropy=False)
+            for finding in disguised:
+                if finding.end <= finding.start or finding.end > len(source):
+                    continue
+                start = source[finding.start][0]
+                end = source[finding.end - 1][1]
+                finding.start, finding.end = start, end
+                finding.match = folded[start:end]
+                finding.detail = detail
+            findings = _merge(findings, disguised, extend=True)
         if _WRITTEN_BREAK_RE.search(folded):
             findings = self._scan_written_breaks(folded, findings)
         if folded != plain:
