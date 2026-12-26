@@ -65,7 +65,9 @@ A rule in `rules.json`:
   Greek, fullwidth) replaced by ASCII ones. Rules whose pattern does not start
   with `(?i)` also run on words of equal length joined together, which finds a key typed as
   `AKIA IOSF ODNN 7EXA MPLE`. String concatenation, backslash continuations and line breaks inside a key
-  are joined in the same way. Base64, hex and percent-encoded text is decoded up to three layers deep. Findings always carry offsets into the original text.
+  are joined in the same way. Base64, hex and percent-encoded text is decoded up to three layers deep.
+  HTML entities written as numbers (`&#65;`, `&#x41;`) and `\u0041` or `\u{41}` escapes are decoded first and every
+  pass then runs again on the decoded text, so an escaped key that is also split or spaced is found too. Findings always carry offsets into the original text.
 - `private-key-block` covers the whole key, not only its header, and also bodies of ten or more base64 lines
   that lost their header.
 - Entropy matches are dropped when the token is made of words (`getUserTokenFromStore`), is a hash or

@@ -488,10 +488,100 @@ def test_encoded_data_without_secrets_is_not_flagged():
             assert Detector().scan(text) == [], text
 
 
+def _entities(text):
+    return "".join(f"&#{ord(c)};" for c in text)
+
+
+def _unicode_escapes(text):
+    return "".join(f"\\u{ord(c):04x}" for c in text)
+
+
+ESCAPES = (
+    _entities,
+    lambda s: "".join(f"&#x{ord(c):X};" for c in s),
+    lambda s: "".join(f"&#{ord(c):05d};" for c in s),
+    lambda s: _entities(s).replace("&", "&amp;"),        # an escaped page, pasted as source
+    _unicode_escapes,
+    lambda s: _unicode_escapes(s).replace("\\", "\\\\"),    # JSON inside a JSON string
+    lambda s: "".join(f"\\u{{{ord(c):x}}}" for c in s),
+)
+
+
+def test_secrets_written_with_character_escapes_are_redacted_whole():
+    rng = random.Random(96)
+    for escape in ESCAPES:
+        for _ in range(5):
+            for secret, rule_id in (
+                (_aws_key(rng), "aws-access-key-id"),
+                (_github_token(rng), "github-token"),
+                ("sk-ant-api03-" + "aB3_" * 22, "anthropic-api-key"),
+                (f"jo{rng.randint(10, 99)}@example.com", "email"),
+                (_card(rng, "4", 16), "credit-card"),
+                (_grouped(_iban(rng, "GB"), 4), "iban"),
+            ):
+                i = rng.randrange(1, len(secret) - 1)
+                some = "".join(escape(c) if rng.random() < 0.5 else c for c in secret[1:-1])
+                for shown in (escape(secret), escape(secret[:i]) + secret[i:], secret[:i] + escape(secret[i:]),
+                              secret[:i] + escape(secret[i]) + secret[i + 1:], escape(secret[0]) + some + escape(secret[-1])):
+                    for text in (f"why does {shown} fail?", f'{{"id": "{shown}"}}', f"<td>{shown}</td>"):
+                        _assert_whole_match(text, shown, rule_id)
+                        res = Engine().inspect(text)
+                        assert Engine.restore(res.redacted, res.vault) == text
+
+
+def test_escapes_combine_with_other_disguises():
+    key = _aws_key(random.Random(97))
+    a, b = key[:9], key[9:]
+    for shown in (
+        f"{a}&#8203;{b}", f"{a}\\u200b{b}",                      # an escaped invisible character
+        f"\\u0410{key[1:]}", f"&#1040;{key[1:]}",               # an escaped Cyrillic A
+        f'{_unicode_escapes(a)}" + "{_unicode_escapes(b)}',
+        _entities(_grouped(key, 4)), _entities(_unicode_escapes(key)),
+        _b64(key)[:-1] + "\\u003d",                            # how several JSON libraries write "="
+    ):
+        _assert_whole_match(f"look at {shown} please", shown, "aws-access-key-id")
+
+
+def test_escapes_around_a_secret_do_not_hide_it_and_are_kept():
+    key = _aws_key(random.Random(98))
+    for before, after in (("\\u0022", "\\u0022"), ("\\u003c", "\\u003e"), ("&#34;", "&#34;"), ("caf\\u00e9\\u0020", "&#33;")):
+        res = Engine().inspect(f"see {before}{key}{after} here")
+        assert [f.match for f in res.findings] == [key], res.findings
+        assert res.redacted.startswith(f"see {before}\u00ab") and res.redacted.endswith(f"\u00bb{after} here")
+
+
+def test_text_about_escapes_is_not_flagged():
+    for text in (
+        "write &amp; as &amp;amp;, &lt; as &amp;lt; and a space as &nbsp; or &#160;",
+        "&#65; is A, &#x41; is A too, and so is \\u0041 in JavaScript or \\u{41} since ES6",
+        "&copy; 2026 Caf&#233; Ren&eacute;e &#8212; it&#39;s open &#8230; &#128512;",
+        '{"title": "Caf\\u00e9 \\u4f60\\u597d \\ud83d\\ude00", "html": "\\u003cp class=\\u0022intro\\u0022\\u003eHello\\u003c/p\\u003e"}',
+        "&#12; &#; &#x; \\u \\u12 \\u{} &#1114112; &#x110000; &#9999999; C:\\users\\update",
+        "fix issue &#1234 and https://example.com/?a=1&b=2#section-12",
+        "password: &#34;&#34; or \\u003cyour-password-here\\u003e",
+        _entities("How do I reverse a linked list in Python?"), _unicode_escapes("commit 3f786850e387550fdab836ed7e6dc881de23001b"),
+    ):
+        assert Detector().scan(text) == [], (text, Detector().scan(text))
+
+
+def test_large_pages_full_of_escapes_scan_quickly():
+    det, size, key = Detector(), 1_000_000, _entities(_aws_key(random.Random(99)))
+    words = "the build failed again after user 42 changed the loader\n"
+    for name, piece in (("entities", _entities(words)), ("escapes", _unicode_escapes(words)), ("mixed", "it&#39;s <b>42</b> &amp; "),
+                        ("nested", "#38;"), ("ampersands", "&amp;"), ("backslashes", "\\"), ("zeros", "0"), ("openings", "&#")):
+        page = "&" + (piece * (size // len(piece)))
+        start = time.perf_counter()
+        found = det.scan(f"{page} {key}")
+        took = time.perf_counter() - start
+        assert [f.match for f in found] == [key], (name, found[:3])
+        assert took < 2, f"{name}: {took:.1f} s"
+
+
 def test_arbitrary_input_never_crashes_and_offsets_are_exact():
     rng = random.Random(1)
     pieces = ["=", "==", "%4", "%41", "\\\n", '" + "', "\n", " ", "-", "_", "/", "+", ".", "@", "AKIA", "sk-", "eyJ", "GB82",
-              "\u200b", "\u0430", "\uff21", "\u00e9", "\U0001f600", "password", "KEY=", "a1", "Zz9", "0x", "4111", "QUtJQQ", "://"]
+              "\u200b", "\u0430", "\uff21", "\u00e9", "\U0001f600", "password", "KEY=", "a1", "Zz9", "0x", "4111", "QUtJQQ", "://",
+              "&#", "&#65;", "&#x4b", "&amp;", "\\u0041", "\\u", "\\\\u{49}", "\\ud83d", "&#1114112;", ";"]
     engine = Engine()
     for _ in range(4000):
         text = "".join(rng.choice(pieces) for _ in range(rng.randint(1, 60)))
