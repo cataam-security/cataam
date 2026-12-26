@@ -116,6 +116,10 @@ python cloud-posture-check.py --profile prod-readonly --output aws-posture.json
 
 Checks a host's TLS configuration for PCI DSS 4.0 requirement 4.2 compliance. Detects deprecated protocols, weak cipher suites, and certificate issues.
 
+- An expired certificate is `FAIL`. An untrusted or self-signed one is `FAIL` with `--pci` and `WARN` without.
+- A check that could not be run is `INCONCLUSIVE`, and with `--pci` the overall result is then never `PASS`.
+- If the host cannot be reached, the tool prints an error, writes no output file and exits with code 2.
+
 ```bash
 python ssl-tls-audit.py [OPTIONS]
 
@@ -131,6 +135,8 @@ Options:
 ```bash
 python ssl-tls-audit.py --host api.example.com --pci --output tls-findings.json
 ```
+
+Run the tests with `python3 tools/tests/test_ssl_tls_audit.py`. They start local servers and need the `openssl` command.
 
 ---
 

@@ -10,8 +10,12 @@ Usage:
 
 import argparse
 import json
+import os
 import socket
 import ssl
+import struct
+import sys
+import warnings
 from datetime import datetime, timezone
 
 try:
@@ -22,16 +26,23 @@ except ImportError:
     HAS_RICH = False
     console = None
 
-TOOL_VERSION = "1.0.1"
+TOOL_VERSION = "1.1.0"
 CATAAM_IMPORT_VERSION = "1.0"
 
 # PCI DSS 4.0 Req 4.2.1 — deprecated protocols
 DEPRECATED_PROTOCOLS = {"SSLv2", "SSLv3", "TLSv1", "TLSv1.1"}
 APPROVED_PROTOCOLS   = {"TLSv1.2", "TLSv1.3"}
 
+# OpenSSL constants that the ssl module does not name in Python 3.8
+X509_V_ERR_CERT_HAS_EXPIRED = 10
+X509_V_FLAG_PARTIAL_CHAIN = 0x80000
+
+# Status of a required check that could not be run, and of an overall result that depends on one
+INCONCLUSIVE = "INCONCLUSIVE"
+
 # Weak cipher substrings — flag if found in negotiated cipher
 WEAK_CIPHER_PATTERNS = [
-    "NULL", "EXPORT", "DES", "RC4", "RC2", "MD5", "anon",
+    "NULL", "EXPORT", "DES", "RC4", "RC2", "MD5", "ANON", "ADH", "AECDH",
     "3DES", "IDEA", "SEED", "CAMELLIA128",
 ]
 
@@ -46,97 +57,150 @@ def cprint(msg, style=""):
         print(msg)
 
 
-def get_ssl_context(protocol_version) -> ssl.SSLContext:
-    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
-    ctx.check_hostname = False
-    ctx.verify_mode = ssl.CERT_NONE
-    return ctx
+def probe_sslv3(host: str, port: int, timeout: int):
+    """True if the server accepts SSLv3, False if not, None if it gave no answer.
+
+    Python builds no longer support SSLv3, so this sends the first handshake message (ClientHello) by hand and
+    only looks at the version in the reply.
+    """
+    suites = bytes.fromhex("c014c0130039003300160035002f000a0005000400ff")
+    hello = b"\x03\x00" + os.urandom(32) + b"\x00" + struct.pack(">H", len(suites)) + suites + b"\x01\x00"
+    message = b"\x01" + struct.pack(">I", len(hello))[1:] + hello
+    reply = b""
+    try:
+        with socket.create_connection((host, port), timeout=timeout) as sock:
+            sock.sendall(b"\x16\x03\x00" + struct.pack(">H", len(message)) + message)
+            while len(reply) < 11:
+                data = sock.recv(11 - len(reply))
+                if not data:
+                    break
+                reply += data
+                if reply[0] != 0x16:        # an alert, or not TLS at all
+                    return False
+    except ConnectionResetError:
+        return False
+    except OSError:
+        return None
+    # handshake record (0x16) that holds a ServerHello (2) with version 3.0
+    return len(reply) == 11 and reply[0] == 0x16 and reply[5] == 2 and reply[9:11] == b"\x03\x00"
+
+
+def _is_rejection(error: ssl.SSLError) -> bool:
+    """True when the server refused the handshake, False when it failed for another reason, such as our own OpenSSL."""
+    reason = error.reason or ""
+    return (isinstance(error, (ssl.SSLEOFError, ssl.SSLZeroReturnError)) or "ALERT" in reason
+            or reason in ("UNSUPPORTED_PROTOCOL", "WRONG_VERSION_NUMBER", "WRONG_SSL_VERSION", "UNEXPECTED_EOF_WHILE_READING"))
 
 
 def probe_protocol(host: str, port: int, protocol_label: str, timeout: int) -> dict:
-    """Attempt a TLS handshake and return connection details."""
-    protocol_map = {
-        "TLSv1.3": ssl.TLSVersion.TLSv1_3,
-        "TLSv1.2": ssl.TLSVersion.TLSv1_2,
-    }
-    deprecated_const = {
-        "TLSv1":   getattr(ssl, "PROTOCOL_TLSv1",   None),
-        "TLSv1.1": getattr(ssl, "PROTOCOL_TLSv1_1", None),
-        "SSLv3":   None,
-        "SSLv2":   None,
-    }
+    """Attempt a TLS handshake and return connection details.
+
+    "supported" is None when the check could not be run, so that nothing is known about the server.
+    """
+    result = {"supported": None, "protocol": protocol_label, "cipher": "", "bits": 0, "note": ""}
+    if protocol_label == "SSLv3":
+        result.update(supported=probe_sslv3(host, port, timeout), note="no answer from the server")
+        return result
+
+    version, available = {
+        "TLSv1.3": (ssl.TLSVersion.TLSv1_3, ssl.HAS_TLSv1_3),
+        "TLSv1.2": (ssl.TLSVersion.TLSv1_2, ssl.HAS_TLSv1_2),
+        "TLSv1.1": (ssl.TLSVersion.TLSv1_1, ssl.HAS_TLSv1_1),
+        "TLSv1":   (ssl.TLSVersion.TLSv1,   ssl.HAS_TLSv1),
+    }[protocol_label]
+    if not available:
+        result["note"] = f"this Python/OpenSSL build cannot offer {protocol_label}"
+        return result
+
+    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    ctx.check_hostname = False
+    ctx.verify_mode = ssl.CERT_NONE
+    if protocol_label in DEPRECATED_PROTOCOLS:
+        # At its default security level OpenSSL 3 refuses to offer TLS 1.0 and 1.1 itself, which looks
+        # the same as a server that rejects them.
+        try:
+            ctx.set_ciphers("ALL:@SECLEVEL=0")
+        except ssl.SSLError:            # LibreSSL has no security levels
+            ctx.set_ciphers("ALL")
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", DeprecationWarning)
+        ctx.minimum_version = version
+        ctx.maximum_version = version
 
     try:
-        if protocol_label in protocol_map:
-            ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
-            ctx.check_hostname = False
-            ctx.verify_mode = ssl.CERT_NONE
-            ctx.minimum_version = protocol_map[protocol_label]
-            ctx.maximum_version = protocol_map[protocol_label]
-            with socket.create_connection((host, port), timeout=timeout) as sock:
-                with ctx.wrap_socket(sock, server_hostname=host) as ssock:
-                    return {
-                        "supported": True,
-                        "protocol":  ssock.version(),
-                        "cipher":    ssock.cipher()[0] if ssock.cipher() else "",
-                        "bits":      ssock.cipher()[2] if ssock.cipher() else 0,
-                    }
-        elif deprecated_const.get(protocol_label):
-            ctx = ssl.SSLContext(deprecated_const[protocol_label])
-            ctx.check_hostname = False
-            ctx.verify_mode = ssl.CERT_NONE
-            with socket.create_connection((host, port), timeout=timeout) as sock:
-                with ctx.wrap_socket(sock) as ssock:
-                    return {
-                        "supported": True,
-                        "protocol":  protocol_label,
-                        "cipher":    ssock.cipher()[0] if ssock.cipher() else "",
-                        "bits":      ssock.cipher()[2] if ssock.cipher() else 0,
-                    }
+        with socket.create_connection((host, port), timeout=timeout) as sock:
+            with ctx.wrap_socket(sock, server_hostname=host) as ssock:
+                cipher = ssock.cipher() or ("", "", 0)
+                result.update(supported=True, cipher=cipher[0], bits=cipher[2])
+    except ssl.SSLError as e:
+        if _is_rejection(e):
+            result["supported"] = False
         else:
-            return {"supported": False, "protocol": protocol_label, "cipher": "", "bits": 0,
-                    "note": "Protocol not available on this Python build"}
-    except (ssl.SSLError, ConnectionRefusedError, OSError):
-        return {"supported": False, "protocol": protocol_label, "cipher": "", "bits": 0}
+            result["note"] = e.reason or str(e)
+    except ConnectionResetError:
+        result["supported"] = False
+    except OSError as e:
+        result["note"] = str(e)
+    return result
+
+
+def _cert_time(value: str):
+    return datetime.strptime(value, "%b %d %H:%M:%S %Y %Z").replace(tzinfo=timezone.utc) if value else None
+
+
+def _fetch_certificate(host: str, port: int, timeout: int, ctx: ssl.SSLContext) -> tuple:
+    """The server certificate as (details, DER bytes). Python leaves the details empty when ctx does not verify."""
+    ctx.check_hostname = False
+    with socket.create_connection((host, port), timeout=timeout) as sock:
+        with ctx.wrap_socket(sock, server_hostname=host) as ssock:
+            return ssock.getpeercert(), ssock.getpeercert(binary_form=True)
 
 
 def get_certificate_info(host: str, port: int, timeout: int) -> dict:
+    """Certificate details, with "expired" or "untrusted" set when verification fails."""
+    untrusted = ""
     try:
         ctx = ssl.create_default_context()
-        ctx.check_hostname = False
-        ctx.verify_mode = ssl.CERT_OPTIONAL
-        with socket.create_connection((host, port), timeout=timeout) as sock:
-            with ctx.wrap_socket(sock, server_hostname=host) as ssock:
-                cert = ssock.getpeercert()
-                if not cert:
-                    return {"error": "No certificate presented"}
+        ctx.verify_flags &= ~ssl.VERIFY_X509_STRICT     # on by default from Python 3.13; keep results the same everywhere
+        try:
+            cert, _ = _fetch_certificate(host, port, timeout, ctx)
+        except ssl.SSLCertVerificationError as e:
+            if e.verify_code == X509_V_ERR_CERT_HAS_EXPIRED:
+                return {"expired": True}
+            untrusted = e.verify_message
+            # Python only reports the dates of a certificate that it verified. Trust exactly this one, so
+            # that an expired certificate is recognised even when its issuer is unknown.
+            ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+            ctx.check_hostname = False
+            ctx.verify_mode = ssl.CERT_NONE
+            _, der = _fetch_certificate(host, port, timeout, ctx)
+            ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+            ctx.load_verify_locations(cadata=der)
+            ctx.verify_flags |= X509_V_FLAG_PARTIAL_CHAIN
+            cert, _ = _fetch_certificate(host, port, timeout, ctx)
+        if not cert:
+            return {"error": "No certificate presented", "untrusted": untrusted}
 
-                not_after_str = cert.get("notAfter", "")
-                not_after = datetime.strptime(not_after_str, "%b %d %H:%M:%S %Y %Z").replace(
-                    tzinfo=timezone.utc) if not_after_str else None
-
-                not_before_str = cert.get("notBefore", "")
-                not_before = datetime.strptime(not_before_str, "%b %d %H:%M:%S %Y %Z").replace(
-                    tzinfo=timezone.utc) if not_before_str else None
-
-                days_remaining = (not_after - datetime.now(timezone.utc)).days if not_after else None
-
-                subject = dict(x[0] for x in cert.get("subject", []))
-                issuer  = dict(x[0] for x in cert.get("issuer",  []))
-                san = [v for _, v in cert.get("subjectAltName", [])]
-
-                return {
-                    "subject_cn":     subject.get("commonName", ""),
-                    "issuer_cn":      issuer.get("commonName", ""),
-                    "not_before":     not_before.isoformat() if not_before else "",
-                    "not_after":      not_after.isoformat()  if not_after  else "",
-                    "days_remaining": days_remaining,
-                    "san":            san,
-                    "version":        cert.get("version", 0),
-                    "serial":         str(cert.get("serialNumber", "")),
-                }
+        not_after, not_before = _cert_time(cert.get("notAfter", "")), _cert_time(cert.get("notBefore", ""))
+        subject = dict(x[0] for x in cert.get("subject", []))
+        issuer  = dict(x[0] for x in cert.get("issuer",  []))
+        return {
+            "untrusted":      untrusted,
+            "subject_cn":     subject.get("commonName", ""),
+            "issuer_cn":      issuer.get("commonName", ""),
+            "not_before":     not_before.isoformat() if not_before else "",
+            "not_after":      not_after.isoformat()  if not_after  else "",
+            "days_remaining": (not_after - datetime.now(timezone.utc)).days if not_after else None,
+            "san":            [v for _, v in cert.get("subjectAltName", [])],
+            "version":        cert.get("version", 0),
+            "serial":         str(cert.get("serialNumber", "")),
+        }
+    except ssl.SSLCertVerificationError as e:
+        if e.verify_code == X509_V_ERR_CERT_HAS_EXPIRED:
+            return {"expired": True}
+        return {"error": e.verify_message, "untrusted": untrusted}
     except Exception as e:
-        return {"error": str(e)}
+        return {"error": str(e), "untrusted": untrusted}
 
 
 def audit(host: str, port: int, timeout: int, pci_mode: bool) -> list:
@@ -155,7 +219,7 @@ def audit(host: str, port: int, timeout: int, pci_mode: bool) -> list:
             "soc2":      "CC6.7",
             "cataam_tags": [f"severity:{severity.lower()}", "source:tls-audit", f"host:{host}"],
         })
-        color_map = {"PASS": "green", "FAIL": "red", "WARN": "yellow"}
+        color_map = {"PASS": "green", "FAIL": "red", "WARN": "yellow", INCONCLUSIVE: "magenta"}
         color = color_map.get(status, "white")
         cprint(f"[{color}][{status}][/{color}] [{control}] {title}")
         if detail:
@@ -163,17 +227,22 @@ def audit(host: str, port: int, timeout: int, pci_mode: bool) -> list:
 
     # Protocol checks
     cprint("\n--- Protocol Support ---")
+    approved, unknown = [], []
     for proto in ["TLSv1.3", "TLSv1.2", "TLSv1.1", "TLSv1", "SSLv3"]:
         result = probe_protocol(host, port, proto, timeout)
         if proto in DEPRECATED_PROTOCOLS:
             if result["supported"]:
                 finding(f"TLS.{proto}", f"Deprecated protocol {proto} is disabled",
                         "FAIL", f"{proto} is accepted — PCI DSS 4.0 prohibits this", "HIGH")
+            elif result["supported"] is None:
+                finding(f"TLS.{proto}", f"Deprecated protocol {proto} is disabled",
+                        INCONCLUSIVE, f"Not tested: {result['note']}")
             else:
                 finding(f"TLS.{proto}", f"Deprecated protocol {proto} is disabled",
                         "PASS", f"{proto} rejected (good)")
         else:
             if result["supported"]:
+                approved.append(proto)
                 cipher = result.get("cipher", "")
                 bits   = result.get("bits", 0)
                 weak = any(p in cipher.upper() for p in WEAK_CIPHER_PATTERNS)
@@ -181,17 +250,31 @@ def audit(host: str, port: int, timeout: int, pci_mode: bool) -> list:
                         "PASS" if not weak else "WARN",
                         f"Cipher: {cipher} ({bits} bits)" + (" — weak cipher!" if weak else ""),
                         "MEDIUM" if weak else "LOW")
+            elif result["supported"] is None:
+                unknown.append(f"{proto}: {result['note']}")
+
+    if not approved and unknown:
+        finding("TLS.MIN", "TLS 1.2 or TLS 1.3 is supported", INCONCLUSIVE, f"Not tested: {'; '.join(unknown)}")
+    elif not approved:
+        finding("TLS.MIN", "TLS 1.2 or TLS 1.3 is supported", "FAIL",
+                "The server accepted neither TLSv1.2 nor TLSv1.3", "HIGH")
 
     # Certificate checks
     cprint("\n--- Certificate ---")
     cert = get_certificate_info(host, port, timeout)
-    if "error" in cert:
-        finding("CERT.1", "Certificate is valid and accessible", "WARN", cert["error"])
+    if cert.get("untrusted"):
+        # Internal services often use a private CA, so this only fails an audit against PCI DSS
+        finding("CERT.3", "Certificate is trusted", "FAIL" if pci_mode else "WARN",
+                f"Certificate is not trusted: {cert['untrusted']}", "HIGH" if pci_mode else "MEDIUM")
+    if cert.get("expired"):
+        finding("CERT.1", "Certificate is not expired", "FAIL", "Certificate has expired", "CRITICAL")
+    elif "error" in cert:
+        finding("CERT.1", "Certificate is valid and accessible", INCONCLUSIVE, f"Not tested: {cert['error']}")
     else:
         days = cert.get("days_remaining", 0)
         if days is None:
-            finding("CERT.1", "Certificate expiry", "WARN", "Could not determine expiry date")
-        elif days <= 0:
+            finding("CERT.1", "Certificate expiry", INCONCLUSIVE, "Could not determine expiry date")
+        elif days < 0:
             finding("CERT.1", "Certificate is not expired", "FAIL",
                     f"Certificate expired {abs(days)} days ago", "CRITICAL")
         elif days <= 30:
@@ -211,12 +294,19 @@ def audit(host: str, port: int, timeout: int, pci_mode: bool) -> list:
     if pci_mode:
         cprint("\n--- PCI DSS 4.0 Requirement 4.2.1 Assessment ---")
         failed = [f for f in findings if f["status"] == "FAIL"]
-        if not failed:
-            finding("PCI.4.2.1", "PCI DSS 4.0 Req 4.2.1 — Overall Assessment", "PASS",
-                    "All TLS configuration controls passed", "LOW")
-        else:
-            finding("PCI.4.2.1", "PCI DSS 4.0 Req 4.2.1 — Overall Assessment", "FAIL",
+        untested = [f["control"] for f in findings if f["status"] == INCONCLUSIVE]
+        overall = "PCI DSS 4.0 Req 4.2.1 — Overall Assessment"
+        if failed:
+            finding("PCI.4.2.1", overall, "FAIL",
                     f"{len(failed)} control(s) failed — remediation required before PCI audit", "HIGH")
+        elif untested:
+            finding("PCI.4.2.1", overall, INCONCLUSIVE,
+                    f"No control failed, but {len(untested)} could not be tested: {', '.join(untested)}", "HIGH")
+        else:
+            warnings_left = sum(1 for f in findings if f["status"] == "WARN")
+            finding("PCI.4.2.1", overall, "PASS",
+                    f"No control failed, {warnings_left} need(s) review (WARN)" if warnings_left
+                    else "All TLS configuration controls passed", "LOW")
 
     return findings
 
@@ -235,6 +325,7 @@ def write_cataam_json(findings: list, host: str, port: int, output_path: str):
             "pass":  sum(1 for f in findings if f["status"] == "PASS"),
             "fail":  sum(1 for f in findings if f["status"] == "FAIL"),
             "warn":  sum(1 for f in findings if f["status"] == "WARN"),
+            "inconclusive": sum(1 for f in findings if f["status"] == INCONCLUSIVE),
         },
         "findings": findings,
     }
@@ -258,12 +349,19 @@ def main():
     cprint(f" Target: {args.host}:{args.port} | PCI mode: {args.pci}", "dim")
     cprint("=" * 56, "bold")
 
+    try:
+        socket.create_connection((args.host, args.port), timeout=args.timeout).close()
+    except OSError as e:
+        print(f"ERROR: could not connect to {args.host}:{args.port}, nothing was checked: {e}", file=sys.stderr)
+        sys.exit(2)
+
     findings = audit(args.host, args.port, args.timeout, args.pci)
 
     total = len(findings)
     passed = sum(1 for f in findings if f["status"] == "PASS")
     failed = sum(1 for f in findings if f["status"] == "FAIL")
-    cprint(f"\nSummary: {passed}/{total} passed | {failed} failed", "bold")
+    untested = sum(1 for f in findings if f["status"] == INCONCLUSIVE)
+    cprint(f"\nSummary: {passed}/{total} passed | {failed} failed | {untested} inconclusive", "bold")
 
     if args.output:
         write_cataam_json(findings, args.host, args.port, args.output)
