@@ -8,6 +8,7 @@ nothing is persisted unless you explicitly snapshot it.
 from __future__ import annotations
 
 import json
+import os
 import re
 from dataclasses import dataclass, field
 from typing import Dict
@@ -36,7 +37,10 @@ class Vault:
         return vault
 
     def save(self, path: str) -> None:
-        with open(path, "w", encoding="utf-8") as fh:
+        """Write the vault to path, readable by the current user only."""
+        with open(os.open(path, os.O_WRONLY | os.O_CREAT, 0o600), "w", encoding="utf-8") as fh:
+            os.chmod(path, 0o600)       # the file may exist already, with wider permissions
+            fh.truncate()
             json.dump(self._to_original, fh)
 
     def placeholder_for(self, rule_id: str, original: str) -> str:
