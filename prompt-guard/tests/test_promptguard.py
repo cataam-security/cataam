@@ -801,3 +801,41 @@ if __name__ == "__main__":
         if name.startswith("test_"):
             fn(); print(f"ok  {name}")
     print("ALL PASS")
+
+
+def test_character_encoded_provider_keys_are_redacted_whole():
+    key = "AKIAIOSFODNN7EXAMPLE"
+    cases = (
+        ("python-chr", "+".join(f"chr({ord(c)})" for c in key)),
+        ("javascript", "String.fromCharCode("
+         + ",".join(str(ord(c)) for c in key) + ")"),
+        ("comma-separated", ",".join(key)),
+        ("comma-separated-reversed", ",".join(key[::-1])),
+        ("newline-separated", "\n".join(key)),
+        ("newline-separated-reversed", "\n".join(key[::-1])),
+    )
+
+    for label, encoded in cases:
+        text = f"key = {encoded}"
+        findings = [
+            f for f in Detector().scan(text)
+            if f.rule_id == "aws-access-key-id"
+        ]
+        assert len(findings) == 1, (label, findings)
+        assert findings[0].match == encoded, label
+        assert findings[0].detail, label
+
+        result = Engine().inspect(text)
+        assert encoded not in result.redacted, label
+        assert Engine.restore(result.redacted, result.vault) == text, label
+
+
+def test_character_decoder_short_examples_are_not_flagged():
+    samples = (
+        "Use chr(65) to obtain A.",
+        "Use String.fromCharCode(66) to obtain B.",
+        "CSV headers A,B,C,D are ordinary labels.",
+        "A,B,C,D,E,F,G,H,I,J",
+    )
+    for text in samples:
+        assert Detector().scan(text) == [], text
