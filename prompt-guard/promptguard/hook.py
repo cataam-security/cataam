@@ -35,7 +35,7 @@ def run_hook() -> int:
 
     # record the prevented egress as evidence (previews only, never the raw secret)
     try:
-        os.makedirs(PG_HOME, exist_ok=True)
+        os.makedirs(PG_HOME, mode=0o700, exist_ok=True)
         event = build_event(res.findings, destination="claude-code", action="block", surface="ide")
         write_event(event, os.path.join(PG_HOME, "evidence.jsonl"))
     except Exception:
