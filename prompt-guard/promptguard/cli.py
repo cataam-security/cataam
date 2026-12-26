@@ -119,7 +119,7 @@ def cmd_wrap(args):
         err("usage: promptguard wrap [--destination NAME] -- <llm-command> [args...]")
         return 2
 
-    os.makedirs(PG_HOME, exist_ok=True)
+    os.makedirs(PG_HOME, mode=0o700, exist_ok=True)
     vault_path = args.vault or os.path.join(PG_HOME, "vault.json")
     out_path = args.output if args.output is not None else os.path.join(PG_HOME, "evidence.jsonl")
     dest = args.destination or os.path.basename(cmd[0])
