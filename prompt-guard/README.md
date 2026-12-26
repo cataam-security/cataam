@@ -149,3 +149,60 @@ Prompt Guard v0 is the **engine + CLI + local API + a browser-extension referenc
 ---
 
 <sub>Part of the [Cataam open-source security toolkit](../README.md). Cataam is a commercial GRC, iASM & BAS platform — this tool is free and standalone.</sub>
+
+## JSON Scan Reports
+
+Prompt Guard supports structured JSON reports for automated
+security scanning and integration with other tools.
+
+### Usage
+
+```bash
+echo "My AWS key is AKIAIOSFODNN7EXAMPLE" | python -m promptguard.cli scan --report json
+```
+
+### Example output
+
+```json
+{
+  "clean": false,
+  "max_severity": "CRITICAL",
+  "findings": [
+    {
+      "rule_id": "aws-access-key-id",
+      "label": "AWS Access Key ID",
+      "severity": "CRITICAL",
+      "category": "secret",
+      "span": {
+        "start": 14,
+        "end": 34
+      },
+      "preview": "AKI…LE (20 chars)"
+    }
+  ]
+}
+```
+
+### Report schema
+
+| Field | Description |
+|---|---|
+| clean | Whether no sensitive data was detected |
+| max_severity | Highest severity, or NONE |
+| rule_id | Unique detection rule identifier |
+| label | Human-readable detection name |
+| severity | Risk severity |
+| category | Type of sensitive information |
+| span | Zero-based start and exclusive end offsets |
+| preview | Masked preview of the detected value |
+
+The findings array is empty for clean prompts.
+Raw secrets are not included in the JSON report.
+
+The default text report remains unchanged.
+
+### Exit codes
+
+- 0: No sensitive data detected.
+- 1: Sensitive data detected.
+- 2: Invalid command-line arguments.

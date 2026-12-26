@@ -33,18 +33,50 @@ def _read_stdin() -> str:
     return sys.stdin.read()
 
 
+
 def cmd_scan(args):
     eng = Engine()
-    res = eng.inspect(_read_stdin(), surface=args.surface, destination=args.destination)
+    res = eng.inspect(_read_stdin(), surface=args.surface,
+                      destination=args.destination)
+
+    if args.report == "json":
+        report = {
+            "clean": res.clean,
+            "max_severity": res.event["max_severity"] if not res.clean else "NONE",
+            "findings": [
+                {
+                    "rule_id": f.rule_id,
+                    "label": f.label,
+                    "severity": f.severity,
+                    "category": f.category,
+                    "span": {
+                        "start": f.start,
+                        "end": f.end
+                    },
+                    "preview": f.redacted_preview()
+                }
+                for f in res.findings
+            ]
+        }
+        print(json.dumps(report, indent=2))
+
+        if args.output:
+            write_event(res.event, args.output)
+
+        return 0 if res.clean else 1
+
     if res.clean:
         err("[green]✓ clean — no sensitive data detected[/green]" if 'rich' in sys.modules else "clean")
         return 0
+
     err(f"⚠ {len(res.findings)} finding(s) [{res.event['max_severity']}]:")
     for f in res.findings:
         err(f"  [{f.severity}] {f.label}: {f.redacted_preview()}")
+
     if args.output:
         write_event(res.event, args.output)
         err(f"evidence -> {args.output}")
+
     return 1
 
 
@@ -218,6 +250,8 @@ def main(argv=None):
     common.add_argument("--output", help="append Cataam-importable evidence (JSONL) to this file")
 
     s = sub.add_parser("scan", parents=[common], help="detect sensitive data (no redaction)")
+    s.add_argument("--report", choices=["text", "json"], default="text",
+               help="output report format (default: text)")
     s.set_defaults(func=cmd_scan)
     r = sub.add_parser("redact", parents=[common], help="redact reversibly; print safe prompt")
     r.add_argument("--vault", help="write the placeholder->value map for later restore")
