@@ -398,6 +398,21 @@ def test_lookalike_letters_do_not_hide_a_secret():
     _assert_whole_match(f"look at {both} please", both, "aws-access-key-id")
 
 
+def test_secrets_after_a_written_line_break_are_redacted():
+    rng = random.Random(110)
+    for secret, rule_id in (
+        (_aws_key(rng), "aws-access-key-id"), (_github_token(rng), "github-token"), ("sk_live_" + "a1B2" * 6, "stripe-secret-key"),
+        ("sk-ant-api03-" + "aB3_" * 22, "anthropic-api-key"), ("4111 1111 1111 1111", "credit-card"), ("AAAPZ1234K", "in-pan"),
+        ("jane@example.com", "email"), (_aadhaar(rng), "in-aadhaar"),
+    ):
+        for mark in ("\\n", "\\r\\n", "\\t", "\\\\n"):
+            _assert_whole_match(f'{{"log": "started{mark}{secret}{mark}done"}}', secret, rule_id)
+    for text in ("C:\\new\\table\\report.txt", 'print("a\\nb\\tc")', '{"log": "started\\nretrying in 5 s\\n\\tat main.py:20"}'):
+        assert Detector().scan(text) == [], text
+    # a password may contain a backslash: it is not cut short
+    assert [f.match for f in Detector().scan('password: "hunt\\ner2222"')] == ["hunt\\ner2222"]
+
+
 def test_secrets_directly_after_other_scripts_are_detected():
     key, github = _aws_key(random.Random(82)), "github_pat_" + "a1" * 18
     for text in ("\u5bc6\u94a5\u662f{}\u8bf7\u68c0\u67e5", "\u30ad\u30fc{}\u3067\u3059", "\u091f\u094b\u0915\u0928{}\u0939\u0948"):
