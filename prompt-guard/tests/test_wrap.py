@@ -52,6 +52,38 @@ def test_a_saved_vault_can_be_restored():
         assert _run(home, "restore", "--vault", path, stdin="\u00abPG:AWS_ACCESS_KEY_ID:1\u00bb").stdout == OLD
 
 
+def _mode(path):
+    return path.stat().st_mode & 0o777
+
+
+def test_vault_files_are_private():
+    if os.name != "posix":
+        return
+    with tempfile.TemporaryDirectory() as home:
+        new, existing = Path(home) / "new.json", Path(home) / "existing.json"
+        existing.write_text("x" * 500)
+        existing.chmod(0o644)
+        for path in (new, existing):
+            _run(home, "redact", "--vault", str(path), stdin=f"key {OLD}")
+            assert _mode(path) == 0o600, path
+            assert list(json.loads(path.read_text(encoding="utf-8")).values()) == [OLD]
+
+
+def test_the_home_folder_is_created_private():
+    if os.name != "posix":
+        return
+    with tempfile.TemporaryDirectory() as parent:
+        by_wrap, by_hook = Path(parent) / "wrap", Path(parent) / "hook"
+        _run(by_wrap, "wrap", "--", *MODEL, f"key {OLD}")
+        assert _run(by_hook, "hook", stdin=json.dumps({"prompt": f"key {OLD}"})).returncode == 2
+        assert _mode(by_wrap) == _mode(by_hook) == 0o700
+        vault = by_wrap / "vault.json"
+        assert _mode(vault) == 0o600
+        vault.chmod(0o644)
+        _run(by_wrap, "wrap", "--", *MODEL, f"key {NEW}")
+        assert _mode(vault) == 0o600
+
+
 def test_shell_snippet_starts_programs_that_exist():
     """`command` is a shell builtin. Most Linux systems have no program of that name for `wrap` to start."""
     assert "-- command" not in _SHELL_SNIPPET

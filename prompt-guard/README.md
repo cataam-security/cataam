@@ -65,7 +65,7 @@ promptguard wrap -- claude -p "my deploy 403s with AKIAIOSFODNN7EXAMPLE, why?"
 #  you see the answer:  "...rotate AKIAIOSFODNN7EXAMPLE..."             ← de-tokenized locally
 ```
 
-It redacts secrets in the **arguments and any piped stdin**, works with **any** CLI (`claude`, `llm`, `ollama run`, …), and auto-writes audit evidence to `~/.promptguard/evidence.jsonl`.
+It redacts secrets in the **arguments and any piped stdin**, works with **any** CLI (`claude`, `llm`, `ollama run`, …), and auto-writes audit evidence to `~/.promptguard/evidence.jsonl`. The folder and the vault file in it are created for your user only (modes 0700 and 0600).
 
 ### Make it invisible
 
