@@ -24,21 +24,21 @@ def _meta(d: pathlib.Path) -> tuple[str, str, str]:
     rm = d / "README.md"
     if rm.exists():
         txt = rm.read_text(encoding="utf-8", errors="replace")
-        m = re.search(r"^#\s*" + re.escape(cve) + r"\s*[—-]+\s*(.+)$", txt, re.M)
+        m = re.search(r"^#\s*" + re.escape(cve) + r"\s*[—-]+\s*(.+)$", txt, re.MULTILINE)
         if m:
             name = m.group(1).strip()
         else:
-            h = re.search(r"^#\s+(.+)$", txt, re.M)
+            h = re.search(r"^#\s+(.+)$", txt, re.MULTILINE)
             if h:
                 name = h.group(1).strip()
         # Scan each CVSS line for a score and/or severity word independently, so table cells
         # like "| CVSS | 6.5 (MEDIUM) |" and prose like "CVSS 10.0 CRITICAL" both parse, and a
         # score-less "see advisory (HIGH)" still surfaces the severity.
         for line in txt.splitlines():
-            if not re.search(r"CVSS", line, re.I):
+            if not re.search(r"CVSS", line, re.IGNORECASE):
                 continue
             num = re.search(r"(\d{1,2}\.\d)", line)
-            sev = re.search(r"(CRITICAL|HIGH|MEDIUM|LOW)", line, re.I)
+            sev = re.search(r"(CRITICAL|HIGH|MEDIUM|LOW)", line, re.IGNORECASE)
             if num:
                 cvss = num.group(1) + (f" {sev.group(1).upper()}" if sev else "")
                 break
@@ -62,7 +62,7 @@ def main() -> int:
     table = "\n".join(rows)
 
     txt = README.read_text(encoding="utf-8")
-    pat = re.compile(r"(## CVEs Covered\s*\n\s*\n).*?(\n\s*---\s*\n)", re.S)
+    pat = re.compile(r"(## CVEs Covered\s*\n\s*\n).*?(\n\s*---\s*\n)", re.DOTALL)
     if not pat.search(txt):
         print("ERROR: '## CVEs Covered' section / trailing '---' not found", file=sys.stderr)
         return 1

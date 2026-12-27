@@ -65,7 +65,7 @@ promptguard wrap -- claude -p "my deploy 403s with AKIAIOSFODNN7EXAMPLE, why?"
 #  you see the answer:  "...rotate AKIAIOSFODNN7EXAMPLE..."             ← de-tokenized locally
 ```
 
-It redacts secrets in the **arguments and any piped stdin**, works with **any** CLI (`claude`, `llm`, `ollama run`, …), and auto-writes audit evidence to `~/.promptguard/evidence.jsonl`.
+It redacts secrets in the **arguments and any piped stdin**, works with **any** CLI (`claude`, `llm`, `ollama run`, …), and auto-writes audit evidence to `~/.promptguard/evidence.jsonl`. The folder and the vault file in it are created for your user only (modes 0700 and 0600).
 
 ### Make it invisible
 
@@ -129,12 +129,27 @@ python3 -m promptguard.cli push --input evidence.jsonl
 
 ---
 
+## Detected national IDs
+
+Prompt Guard validates national identifiers with their published structure and check digits, so look-alikes are not flagged:
+
+| Country | Format | Rule id |
+|---|---|---|
+| United Kingdom | National Insurance number: two prefix letters (not `BG`, `GB`, `NK`, `KN`, `TN`, `NT`, `ZZ`), six digits and suffix `A`–`D`, with or without spaces (`QQ 12 34 56 C`) | `uk-nino` |
+| United Arab Emirates | Emirates ID `784-YYYY-NNNNNNN-C`, validated by its Luhn check digit | `ae-emirates-id` |
+| Singapore | NRIC/FIN: `S`/`T`/`F`/`G` + seven digits + the weighted check letter | `sg-nric` |
+
+---
+
 ## Contributing — detection rules are the flywheel
 
 The highest-leverage contribution is **detection rules**. Add a pattern to [`promptguard/rules.json`](./promptguard/rules.json) — no code changes needed — and a test case. New secret formats, regional PII, and framework-mapping refinements are all welcome. See [ARCHITECTURE.md → Rule packs](./ARCHITECTURE.md#rule-packs) and the repo [CONTRIBUTING.md](../CONTRIBUTING.md).
 
 ```bash
 python3 tests/test_promptguard.py     # run the tests
+python3 tests/test_wrap.py            # the CLI wrapper and its vault file
+python3 tests/test_timing.py          # every rule must scan hostile input quickly
+python3 tests/test_fuzz.py [seed]     # random secrets, disguises and clean text
 ```
 
 ---
