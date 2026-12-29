@@ -333,10 +333,21 @@ def _reveal(text: str) -> Tuple[str, Optional[List[int]]]:
     return "".join(parts), origin
 
 
+_TRIGGER_RE = re.compile(r"  | -|- ")
+
+
 def _regrouped_runs(text: str, words: List[Tuple[int, int]]) -> Iterator[Tuple[int, int, str, int]]:
     """Runs whose groups hold separators of their own: "4111 1111" in fours gives "4111  111 1"."""
     limit = len(text)
-    for start, _ in words:
+    triggers = [m.start() for m in _TRIGGER_RE.finditer(text)]
+    if not triggers:
+        return
+    starts = [s for s, _ in words]
+    candidates = set()
+    window = _MAX_SECRET + _MAX_GROUP
+    for t in triggers:
+        candidates.update(starts[bisect_left(starts, t - window):bisect_right(starts, t)])
+    for start in sorted(candidates):
         for size in range(3, _MAX_GROUP + 1):
             stop = start + size
             if stop >= limit or text[stop] != " ":
@@ -362,22 +373,29 @@ def _grouped_runs(text: str) -> Iterator[Tuple[int, int, str, int]]:
     """
     words = [m.span() for m in _WORDS_RE.finditer(text)]
     i, count = 0, len(words)
+    half = _MIN_SECRET // 2
     while i < count - 1:
         start, end = words[i]
         size = end - start
         next_start, next_end = words[i + 1]
-        if next_start != end + 1 or next_end - next_start != size and size < _MIN_SECRET // 2:
+        if next_start != end + 1 or next_end - next_start != size and size < half:
             i += 1        # the usual case in prose
             continue
         j = i
         if size <= _MAX_GROUP:
-            while j + 1 < count and words[j + 1] == (words[j][1] + 1, words[j][1] + 1 + size) \
-                    and text[words[j][1]] == " ":
+            stop = end
+            while j + 1 < count:
+                nxt = words[j + 1]
+                if nxt[0] != stop + 1 or nxt[1] != stop + 1 + size or text[stop] != " ":
+                    break
                 j += 1
-            stop = words[j][1]
+                stop = nxt[1]
             tail = ""
             if j + 1 < count and words[j + 1][0] == stop + 1 and text[stop] == " ":
-                tail = text[stop + 1:min(words[j + 1][1], stop + 1 + size)]
+                tail_end = words[j + 1][1]
+                if tail_end > stop + 1 + size:
+                    tail_end = stop + 1 + size
+                tail = text[stop + 1:tail_end]
             if (j - i + 1) * size + len(tail) >= _MIN_SECRET and (j > i or tail):
                 joined = "".join(text[k:k + size] for k in range(start, stop, size + 1))
                 yield start, size, joined + tail, len(joined)
@@ -473,14 +491,17 @@ def _unescape(text: str) -> Tuple[str, Optional[List[int]]]:
     origin = None
     for _ in range(_MAX_DECODE_DEPTH):
         parts, offsets, last = [], [], 0
+        append_part, append_offset = parts.append, offsets.extend
         for m in _ESCAPE_RE.finditer(text):
-            decimal, *in_hex = m.groups()
-            code = int(decimal) if decimal else int(next(filter(None, in_hex)), 16)
+            decimal, hex_digits, uni4, unibrace = m.groups()
+            code = int(decimal) if decimal else int(hex_digits or uni4 or unibrace, 16)
             if code > 0x10FFFF:
                 continue
-            parts += text[last:m.start()], chr(code)
-            offsets.extend(range(last, m.start() + 1))
-            last = m.end()
+            start, end = m.span()
+            append_part(text[last:start])
+            append_part(chr(code))
+            append_offset(range(last, start + 1))
+            last = end
         if not parts:
             break
         parts.append(text[last:])
@@ -682,14 +703,18 @@ class Detector:
         findings = _merge(findings, list(self._scan_wraps(folded)), extend=True)
         findings = _merge(findings, list(self._scan_encoded(folded)), extend=True)
 
-        character_views = (
-            (_CHR_RUN_RE, _decode_chr_run, "python-chr"),
-            (_JS_CHARCODE_RE, _decode_js_charcode, "javascript-charcode"),
-            (_COMMA_CHARS_RE, _decode_comma_chars, "comma-separated"),
-            (_COMMA_CHARS_RE, _decode_comma_chars_reversed, "comma-separated-reversed"),
-            (_COMMA_SPACED_RE, _decode_comma_chars_spaced, "comma-separated"),
-            (_COMMA_SPACED_RE, _decode_comma_chars_spaced_reversed, "comma-separated-reversed"),
-        )
+        character_views = []
+        if "chr" in folded:
+            character_views.append((_CHR_RUN_RE, _decode_chr_run, "python-chr"))
+        if "fromCharCode" in folded:
+            character_views.append((_JS_CHARCODE_RE, _decode_js_charcode, "javascript-charcode"))
+        if "," in folded or "\n" in folded:
+            character_views += [
+                (_COMMA_CHARS_RE, _decode_comma_chars, "comma-separated"),
+                (_COMMA_CHARS_RE, _decode_comma_chars_reversed, "comma-separated-reversed"),
+                (_COMMA_SPACED_RE, _decode_comma_chars_spaced, "comma-separated"),
+                (_COMMA_SPACED_RE, _decode_comma_chars_spaced_reversed, "comma-separated-reversed"),
+            ]
         for pattern, decoder, detail in character_views:
             view, source = _mapped_character_view(folded, pattern, decoder)
             if source is None:
@@ -718,6 +743,8 @@ class Detector:
 
     def _match_format(self, text: str, before: str) -> Optional[Tuple[dict, int]]:
         """The rule whose format text starts with, and where that match ends."""
+        if not text or not (text[0].isalnum() or text[0] in ".%+-"):
+            return None
         if not self._any_format_re.match(text):
             return None
         for rule, rx in zip(self._formats, self._format_res):
