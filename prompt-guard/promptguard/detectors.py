@@ -338,10 +338,14 @@ def _regrouped_runs(text: str, words: List[Tuple[int, int]]) -> Iterator[Tuple[i
     limit = len(text)
     for start, _ in words:
         for size in range(3, _MAX_GROUP + 1):
-            step, stop = size + 1, start + size
+            stop = start + size
+            if stop >= limit or text[stop] != " ":
+                continue
+            step = size + 1
             while stop < limit and text[stop] == " " and stop - start < _MAX_SECRET:
                 stop += step
-            stop = min(stop, limit)
+            if stop > limit:
+                stop = limit
             if stop - start < 2 * step + 1:
                 continue
             chunk = text[start:stop]
@@ -805,8 +809,12 @@ class Detector:
             if not _could_be_reversed(tok):
                 continue
             tok_start = m.start() + len(raw) - len(raw.lstrip(_REVERSED_TRIM))
-            hit = self._match_format(tok[::-1], text[max(0, tok_start - 32):tok_start])
+            before = text[max(0, tok_start - 32):tok_start]
+            hit = self._match_format(tok[::-1], before)
             if hit and hit[1] == len(tok) and hit[0]["id"] != "in-aadhaar":
+                # A 16-digit tracking or order number read backwards passes Luhn one time in ten.
+                if hit[0]["id"] == "credit-card" and _OTHER_ID_RE.search(before):
+                    continue
                 yield Finding(hit[0]["id"], hit[0]["label"], hit[0]["category"], hit[0]["severity"],
                               tok_start, tok_start + len(tok), text[tok_start:tok_start + len(tok)],
                               detail="written backwards")
