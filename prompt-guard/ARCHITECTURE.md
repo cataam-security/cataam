@@ -69,11 +69,6 @@ A rule in `rules.json`:
   are joined in the same way. Base64, hex and percent-encoded text is decoded up to three layers deep.
   HTML entities written as numbers (`&#65;`, `&#x41;`) and `\u0041` or `\u{41}` escapes are decoded first and every
   pass then runs again on the decoded text, so an escaped key that is also split or spaced is found too. Findings always carry offsets into the original text.
-- Secrets written backwards are read forwards again: a single token (`ELPMAXE7NNDOFSOIAIKA`), a run of short
-  space-separated tokens (`C 65 43 21 QQ`) or a reversed PEM block is reversed and checked against the rules.
-  Base64, hex and percent-decoded text is also checked backwards, and percent-decoding recurses into base64
-  and hex, so stacked disguises such as reversed-then-base64 or base64-then-URL-encoding are found.
-  Comma-separated character runs may hold punctuation or a space (`s,k,_,l,i,v,e,...`, `C, ,6,5,...`).
 - `private-key-block` covers the whole key, not only its header, and also bodies of ten or more base64 lines
   that lost their header.
 - Entropy matches are dropped when the token is made of words (`getUserTokenFromStore`), is a hash or
