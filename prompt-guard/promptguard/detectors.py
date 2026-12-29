@@ -217,12 +217,6 @@ def _nric_ok(value: str) -> bool:
     return _NRIC_TABLES[value[0]][total % 11] == value[8]
 
 
-def _is_placeholder_token(value: str) -> bool:
-    """True when the body of a fixed-format token is one repeated character, as in hf_xxxx... or DD_API_KEY=0000..."""
-    body = re.split(r"[_-]", value)[-1]
-    return len(body) >= 4 and len(set(body.lower())) == 1
-
-
 def _checked_value(rule: dict, value: str, before: str) -> str:
     """The part of a match that passes the rule's checksum, or "" if it does not."""
     if rule.get("luhn") and not _luhn_ok(value):
@@ -239,8 +233,6 @@ def _checked_value(rule: dict, value: str, before: str) -> str:
         return value if _is_secret_value(value, before.endswith(('"', "'"))) else ""
     if rule.get("github_checksum"):
         return _github_value(value)
-    if rule.get("not_placeholder") and _is_placeholder_token(value):
-        return ""
     return value
 
 
