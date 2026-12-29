@@ -333,15 +333,30 @@ def _reveal(text: str) -> Tuple[str, Optional[List[int]]]:
     return "".join(parts), origin
 
 
+_TRIGGER_RE = re.compile(r"  | -|- ")
+
+
 def _regrouped_runs(text: str, words: List[Tuple[int, int]]) -> Iterator[Tuple[int, int, str, int]]:
     """Runs whose groups hold separators of their own: "4111 1111" in fours gives "4111  111 1"."""
     limit = len(text)
-    for start, _ in words:
+    triggers = [m.start() for m in _TRIGGER_RE.finditer(text)]
+    if not triggers:
+        return
+    starts = [s for s, _ in words]
+    candidates = set()
+    window = _MAX_SECRET + _MAX_GROUP
+    for t in triggers:
+        candidates.update(starts[bisect_left(starts, t - window):bisect_right(starts, t)])
+    for start in sorted(candidates):
         for size in range(3, _MAX_GROUP + 1):
-            step, stop = size + 1, start + size
+            stop = start + size
+            if stop >= limit or text[stop] != " ":
+                continue
+            step = size + 1
             while stop < limit and text[stop] == " " and stop - start < _MAX_SECRET:
                 stop += step
-            stop = min(stop, limit)
+            if stop > limit:
+                stop = limit
             if stop - start < 2 * step + 1:
                 continue
             chunk = text[start:stop]
@@ -358,22 +373,29 @@ def _grouped_runs(text: str) -> Iterator[Tuple[int, int, str, int]]:
     """
     words = [m.span() for m in _WORDS_RE.finditer(text)]
     i, count = 0, len(words)
+    half = _MIN_SECRET // 2
     while i < count - 1:
         start, end = words[i]
         size = end - start
         next_start, next_end = words[i + 1]
-        if next_start != end + 1 or next_end - next_start != size and size < _MIN_SECRET // 2:
+        if next_start != end + 1 or next_end - next_start != size and size < half:
             i += 1        # the usual case in prose
             continue
         j = i
         if size <= _MAX_GROUP:
-            while j + 1 < count and words[j + 1] == (words[j][1] + 1, words[j][1] + 1 + size) \
-                    and text[words[j][1]] == " ":
+            stop = end
+            while j + 1 < count:
+                nxt = words[j + 1]
+                if nxt[0] != stop + 1 or nxt[1] != stop + 1 + size or text[stop] != " ":
+                    break
                 j += 1
-            stop = words[j][1]
+                stop = nxt[1]
             tail = ""
             if j + 1 < count and words[j + 1][0] == stop + 1 and text[stop] == " ":
-                tail = text[stop + 1:min(words[j + 1][1], stop + 1 + size)]
+                tail_end = words[j + 1][1]
+                if tail_end > stop + 1 + size:
+                    tail_end = stop + 1 + size
+                tail = text[stop + 1:tail_end]
             if (j - i + 1) * size + len(tail) >= _MIN_SECRET and (j > i or tail):
                 joined = "".join(text[k:k + size] for k in range(start, stop, size + 1))
                 yield start, size, joined + tail, len(joined)
@@ -469,14 +491,17 @@ def _unescape(text: str) -> Tuple[str, Optional[List[int]]]:
     origin = None
     for _ in range(_MAX_DECODE_DEPTH):
         parts, offsets, last = [], [], 0
+        append_part, append_offset = parts.append, offsets.extend
         for m in _ESCAPE_RE.finditer(text):
-            decimal, *in_hex = m.groups()
-            code = int(decimal) if decimal else int(next(filter(None, in_hex)), 16)
+            decimal, hex_digits, uni4, unibrace = m.groups()
+            code = int(decimal) if decimal else int(hex_digits or uni4 or unibrace, 16)
             if code > 0x10FFFF:
                 continue
-            parts += text[last:m.start()], chr(code)
-            offsets.extend(range(last, m.start() + 1))
-            last = m.end()
+            start, end = m.span()
+            append_part(text[last:start])
+            append_part(chr(code))
+            append_offset(range(last, start + 1))
+            last = end
         if not parts:
             break
         parts.append(text[last:])
@@ -510,18 +535,22 @@ def _merge(plain: List[Finding], disguised: List[Finding], extend: bool = False)
 
 _CHR_RUN_RE = re.compile(
     r"(?<![A-Za-z0-9_.])chr\s*\(\s*[0-9]{1,3}\s*\)"
-    r"(?:\s*\+\s*chr\s*\(\s*[0-9]{1,3}\s*\)){9,199}"
+    r"(?:\s*\+\s*chr\s*\(\s*[0-9]{1,3}\s*\)){8,199}"
     r"(?![A-Za-z0-9_.])"
 )
 _JS_CHARCODE_RE = re.compile(
     r"(?<![A-Za-z0-9_.])String\s*\.\s*fromCharCode\s*"
-    r"\(\s*[0-9]{1,3}(?:\s*,\s*[0-9]{1,3}){9,199}\s*\)"
+    r"\(\s*[0-9]{1,3}(?:\s*,\s*[0-9]{1,3}){8,199}\s*\)"
     r"(?![A-Za-z0-9_.])"
 )
 _COMMA_CHARS_RE = re.compile(
-    r"(?<![A-Za-z0-9])[A-Za-z0-9]"
-    r"(?:(?:[ \t]*,[ \t]*|[ \t]*\r?\n[ \t]*)[A-Za-z0-9])"
-    r"{9,199}(?![A-Za-z0-9])"
+    r"(?<![A-Za-z0-9])[^\s,]"
+    r"(?:(?:[ \t]*,[ \t]*|[ \t]*\r?\n[ \t]*)[^\s,])"
+    r"{8,199}(?![A-Za-z0-9])"
+)
+# A comma-separated run can also hold a space as one of its characters, as in "C, ,6,5, ,4,3".
+_COMMA_SPACED_RE = re.compile(
+    r"(?<![^\s,])[^\s,](?:,(?:[^\s,]| )){8,199}(?![^\s,])"
 )
 
 
@@ -562,11 +591,60 @@ def _decode_js_charcode(match):
 
 
 def _decode_comma_chars(match):
-    return "".join(re.findall(r"[A-Za-z0-9]", match.group()))
+    return "".join(re.findall(r"[^\s,]", match.group()))
 
 
 def _decode_comma_chars_reversed(match):
     return _decode_comma_chars(match)[::-1]
+
+
+def _decode_comma_chars_spaced(match):
+    if ", ," not in match.group():
+        return ""
+    return "".join(match.group().split(","))
+
+
+def _decode_comma_chars_spaced_reversed(match):
+    return _decode_comma_chars_spaced(match)[::-1]
+
+
+# A secret written backwards is still a secret: "ELPMAXE7NNDOFSOIAIKA" is the AWS example key reversed.
+_REVERSED_TRIM = ".,;!?"
+_REVERSED_CHARS = set("_-@.+/=")
+_REVERSED_TOKEN_RE = re.compile(r"(?<![^\s\"'`=:(\[,>])[^\s\"'`=:(\[,>]{9,200}(?![^\s\"'`=:(\[,>])")
+_SHORT_DIGIT_RE = re.compile(r"(?<![^\s])(?=[^\s]{1,4}(?![^\s]))[^\s]*\d[^\s]*(?![^\s])")
+_NONSPACE_RE = re.compile(r"\S+")
+_PEM_BEGIN_RE = re.compile(r"-----BEGIN (?:[A-Z0-9]{2,10} ){0,2}PRIVATE KEY(?: BLOCK)?-----")
+
+
+def _could_be_reversed(token: str) -> bool:
+    """Cheap filter: a reversed secret almost always holds a digit or punctuation."""
+    return any(c.isdigit() or c in _REVERSED_CHARS for c in token)
+
+
+def _short_token_runs(text: str) -> Iterator[Tuple[int, int, str]]:
+    """(start, end, joined) for runs of two or more 1-4 character words separated by single spaces."""
+    last_end = -1
+    for m in _SHORT_DIGIT_RE.finditer(text):
+        if m.start() < last_end:
+            continue
+        start, end = m.start(), m.end()
+        while start >= 2 and text[start - 1] == " ":
+            prev = max(text.rfind(" ", 0, start - 1), text.rfind("\n", 0, start - 1), text.rfind("\t", 0, start - 1))
+            if not 1 <= start - 1 - (prev + 1) <= 4:
+                break
+            start = prev + 1
+        while end < len(text) and text[end] == " ":
+            nxt = _NONSPACE_RE.match(text, end + 1)
+            if not nxt or len(nxt.group()) > 4:
+                break
+            end = nxt.end()
+        last_end = end
+        run = text[start:end]
+        # A run of plain numbers read backwards passes Luhn or Verhoeff one time in ten, so only runs
+        # that hold a letter or punctuation are tried.
+        if len(run) >= _MIN_SECRET and " " in run and any(c not in "0123456789 " for c in run):
+            yield start, end, run
 
 
 class Detector:
@@ -625,12 +703,18 @@ class Detector:
         findings = _merge(findings, list(self._scan_wraps(folded)), extend=True)
         findings = _merge(findings, list(self._scan_encoded(folded)), extend=True)
 
-        character_views = (
-            (_CHR_RUN_RE, _decode_chr_run, "python-chr"),
-            (_JS_CHARCODE_RE, _decode_js_charcode, "javascript-charcode"),
-            (_COMMA_CHARS_RE, _decode_comma_chars, "comma-separated"),
-            (_COMMA_CHARS_RE, _decode_comma_chars_reversed, "comma-separated-reversed"),
-        )
+        character_views = []
+        if "chr" in folded:
+            character_views.append((_CHR_RUN_RE, _decode_chr_run, "python-chr"))
+        if "fromCharCode" in folded:
+            character_views.append((_JS_CHARCODE_RE, _decode_js_charcode, "javascript-charcode"))
+        if "," in folded or "\n" in folded:
+            character_views += [
+                (_COMMA_CHARS_RE, _decode_comma_chars, "comma-separated"),
+                (_COMMA_CHARS_RE, _decode_comma_chars_reversed, "comma-separated-reversed"),
+                (_COMMA_SPACED_RE, _decode_comma_chars_spaced, "comma-separated"),
+                (_COMMA_SPACED_RE, _decode_comma_chars_spaced_reversed, "comma-separated-reversed"),
+            ]
         for pattern, decoder, detail in character_views:
             view, source = _mapped_character_view(folded, pattern, decoder)
             if source is None:
@@ -645,6 +729,7 @@ class Detector:
                 finding.match = folded[start:end]
                 finding.detail = detail
             findings = _merge(findings, disguised, extend=True)
+        findings = _merge(findings, list(self._scan_reversed(folded)), extend=True)
         if _WRITTEN_BREAK_RE.search(folded):
             findings = self._scan_written_breaks(folded, findings)
         if folded != plain:
@@ -658,6 +743,8 @@ class Detector:
 
     def _match_format(self, text: str, before: str) -> Optional[Tuple[dict, int]]:
         """The rule whose format text starts with, and where that match ends."""
+        if not text or not (text[0].isalnum() or text[0] in ".%+-"):
+            return None
         if not self._any_format_re.match(text):
             return None
         for rule, rx in zip(self._formats, self._format_res):
@@ -741,14 +828,52 @@ class Detector:
             yield Finding(rule["id"], rule["label"], rule["category"], rule["severity"],
                           start, stop, text[start:stop], detail="split over two lines")
 
+    def _scan_reversed(self, text: str) -> Iterator[Finding]:
+        """Secrets written backwards: "ELPMAXE7NNDOFSOIAIKA", "C 65 43 21 QQ", a reversed PEM block."""
+        for m in _REVERSED_TOKEN_RE.finditer(text):
+            raw = m.group()
+            tok = raw.strip(_REVERSED_TRIM)
+            if not _could_be_reversed(tok):
+                continue
+            tok_start = m.start() + len(raw) - len(raw.lstrip(_REVERSED_TRIM))
+            before = text[max(0, tok_start - 32):tok_start]
+            hit = self._match_format(tok[::-1], before)
+            if hit and hit[1] == len(tok) and hit[0]["id"] != "in-aadhaar":
+                # A 16-digit tracking or order number read backwards passes Luhn one time in ten.
+                if hit[0]["id"] == "credit-card" and _OTHER_ID_RE.search(before):
+                    continue
+                yield Finding(hit[0]["id"], hit[0]["label"], hit[0]["category"], hit[0]["severity"],
+                              tok_start, tok_start + len(tok), text[tok_start:tok_start + len(tok)],
+                              detail="written backwards")
+        for start, end, joined in _short_token_runs(text):
+            hit = self._match_format(joined[::-1], text[max(0, start - 32):start])
+            if hit and hit[1] == len(joined) and hit[0]["id"] != "in-aadhaar":
+                yield Finding(hit[0]["id"], hit[0]["label"], hit[0]["category"], hit[0]["severity"],
+                              start, end, text[start:end], detail="written backwards")
+        if "-----" in text:
+            # A reversed PEM block has its header at the end, so only a whole-text pass can read it.
+            reversed_text = text[::-1]
+            if _PEM_BEGIN_RE.search(reversed_text):
+                for f in self._scan_plain(reversed_text, entropy=False):
+                    if f.rule_id != "private-key-block":
+                        continue
+                    f.start, f.end = len(text) - f.end, len(text) - f.start
+                    f.match, f.detail = text[f.start:f.end], "written backwards"
+                    yield f
+
     def _scan_encoded(self, text: str, depth: int = 1) -> Iterator[Finding]:
-        """Secrets written in base64, hex or percent-encoding."""
+        """Secrets written in base64, hex or percent-encoding, forwards or backwards."""
         for start, end, decoded, n, m in _encoded_tokens(text):
             inner = self._scan_plain(decoded, entropy=False)
             if depth < _MAX_DECODE_DEPTH:
                 inner = _merge(inner, list(self._scan_encoded(decoded, depth + 1)), extend=True)
             for f in inner:
                 f.start, f.end = start + f.start // n * m, min(end, start - (-f.end // n) * m)
+                f.match, f.detail = text[f.start:f.end], "base64" if n == 3 else "hex"
+                yield f
+            for f in self._scan_plain(decoded[::-1], entropy=False):
+                rs, re_ = len(decoded) - f.end, len(decoded) - f.start
+                f.start, f.end = start + rs // n * m, min(end, start - (-re_ // n) * m)
                 f.match, f.detail = text[f.start:f.end], "base64" if n == 3 else "hex"
                 yield f
         if "%" in text and _PERCENT_RE.search(text):
@@ -759,8 +884,18 @@ class Detector:
                 last = m.end()
             parts.append(text[last:])
             origin.extend(range(last, len(text) + 1))
-            for f in self._scan_plain("".join(parts), entropy=False):
+            decoded = "".join(parts)
+            inner = self._scan_plain(decoded, entropy=False)
+            if depth < _MAX_DECODE_DEPTH:
+                inner = _merge(inner, list(self._scan_encoded(decoded, depth + 1)), extend=True)
+            for f in inner:
                 start, end = origin[f.start], origin[f.end]
+                if end - start != f.end - f.start:
+                    f.start, f.end, f.match, f.detail = start, end, text[start:end], "percent-encoded"
+                    yield f
+            for f in self._scan_plain(decoded[::-1], entropy=False):
+                rs, re_ = len(decoded) - f.end, len(decoded) - f.start
+                start, end = origin[rs], origin[re_]
                 if end - start != f.end - f.start:
                     f.start, f.end, f.match, f.detail = start, end, text[start:end], "percent-encoded"
                     yield f

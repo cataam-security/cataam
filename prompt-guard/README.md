@@ -143,7 +143,7 @@ Prompt Guard validates national identifiers with their published structure and c
 
 ## Contributing — detection rules are the flywheel
 
-The highest-leverage contribution is **detection rules**. Add a pattern to [`promptguard/rules.json`](./promptguard/rules.json) — no code changes needed — and a test case. New secret formats, regional PII, and framework-mapping refinements are all welcome. See [ARCHITECTURE.md → Rule packs](./ARCHITECTURE.md#rule-packs) and the repo [CONTRIBUTING.md](../CONTRIBUTING.md).
+The highest-leverage contribution is **detection rules**. Add a pattern to [`promptguard/rules.json`](./promptguard/rules.json) — no code changes needed — and a test case. New secret formats, regional PII, and framework-mapping refinements are all welcome. Secrets written backwards, split by commas or stacked in base64/URL-encoding are decoded and checked too. See [ARCHITECTURE.md → Rule packs](./ARCHITECTURE.md#rule-packs) and the repo [CONTRIBUTING.md](../CONTRIBUTING.md).
 
 ```bash
 python3 tests/test_promptguard.py     # run the tests
