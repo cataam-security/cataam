@@ -796,6 +796,52 @@ def test_other_long_numbers_and_file_names_are_not_personal_data():
     assert [f.match for f in Detector().scan("mail digit@github.com or it@acme.co.uk")] == ["digit@github.com", "it@acme.co.uk"]
 
 
+def test_reversed_and_stacked_disguises_are_redacted_whole():
+    key = "AKIAIOSFODNN7EXAMPLE"
+    nino = "QQ 12 34 56 C"
+    nric = "S1234567D"
+    stripe = "sk_live_" + "aB3dE5fG7hI9jK1lM2nO4pQ6"
+    cases = (
+        ("reversed", key[::-1], "aws-access-key-id"),
+        ("reversed-nino", nino[::-1], "uk-nino"),
+        ("reversed-nric", nric[::-1], "sg-nric"),
+        ("reversed-email", "moc.emca@eod.enaj", "email"),
+        ("reversed-base64", base64.b64encode(key[::-1].encode()).decode(), "aws-access-key-id"),
+        ("reversed-base64-stripe", base64.b64encode(stripe[::-1].encode()).decode(), "stripe-secret-key"),
+        ("reversed-hex", key[::-1].encode().hex(), "aws-access-key-id"),
+        ("reversed-comma", ",".join(stripe[::-1]), "stripe-secret-key"),
+        ("reversed-comma-nino", ",".join(nino[::-1]), "uk-nino"),
+        ("reversed-comma-nric", ",".join(nric[::-1]), "sg-nric"),
+        ("zero-width-reversed", "\u200b".join(key[::-1]), "aws-access-key-id"),
+        ("zero-width-reversed-nino", "\u200b".join(nino[::-1]), "uk-nino"),
+        ("zero-width-reversed-nric", "\u200b".join(nric[::-1]), "sg-nric"),
+        ("base64-then-percent", "".join(f"%{ord(c):02X}" for c in base64.b64encode(key.encode()).decode()),
+         "aws-access-key-id"),
+        ("reversed-base64-then-percent",
+         "".join(f"%{ord(c):02X}" for c in base64.b64encode(key[::-1].encode()).decode()), "aws-access-key-id"),
+    )
+    for label, shown, rule_id in cases:
+        text = f"why does this fail? {shown} please"
+        findings = [f for f in Detector().scan(text) if f.rule_id == rule_id]
+        assert any(f.match == shown for f in findings), (label, findings)
+        res = Engine().inspect(text)
+        assert shown not in res.redacted, label
+        assert Engine.restore(res.redacted, res.vault) == text, label
+
+
+def test_reversed_ordinary_text_and_blobs_are_not_flagged():
+    for text in (
+        "olleh dlrow eht si siht",
+        "The reversed string of 'stressed' is 'desserts'.",
+        "2000 2000 2019 were good years",
+        "PREAAAPZ1234KPOST is an order reference",
+        "a,b,c,d,e,f,g,h,i,j",
+        "aGVsbG8gd29ybGQ= is a base64 greeting",
+        "data:image/png;base64," + base64.b64encode(b"\x89PNG\r\n\x1a\n" + bytes(range(60))).decode(),
+    ):
+        assert Detector().scan(text) == [], text
+
+
 if __name__ == "__main__":
     for name, fn in list(globals().items()):
         if name.startswith("test_"):
