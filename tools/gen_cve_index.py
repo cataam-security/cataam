@@ -37,7 +37,10 @@ def _meta(d: pathlib.Path) -> tuple[str, str, str]:
         for line in txt.splitlines():
             if not re.search(r"CVSS", line, re.IGNORECASE):
                 continue
-            num = re.search(r"(\d{1,2}\.\d)", line)
+            # A serialized vector may precede the score in the same cell. Its
+            # version (e.g. CVSS:3.1/...) is metadata, even if no score follows.
+            without_version = re.sub(r"\bCVSS:\d+\.\d+(?=/)", "", line, flags=re.IGNORECASE)
+            num = re.search(r"(\d{1,2}\.\d)", without_version)
             sev = re.search(r"(CRITICAL|HIGH|MEDIUM|LOW)", line, re.IGNORECASE)
             if num:
                 cvss = num.group(1) + (f" {sev.group(1).upper()}" if sev else "")
