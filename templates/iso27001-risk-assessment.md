@@ -124,7 +124,11 @@ For each risk rated Medium or above:
 - [ ] Test backup restoration monthly
 - [ ] Deploy endpoint detection and response (EDR) on all servers
 
-**Residual risk after treatment:** Likelihood 2 × Impact 5 = 10 (High → Medium after controls)
+**Residual risk after treatment:** Likelihood 2 × Impact 5 = 10 (High)
+
+The score falls from 15 to 10 but stays in the High band (10–16). Keep R-001
+open for the 30-day treatment window in §2.1. Record the owner, review date
+and evidence from the restoration test before reassessing the score.
 
 ---
 
