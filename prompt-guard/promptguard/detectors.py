@@ -258,10 +258,22 @@ _PUBLIC_DATA_RE = re.compile(
 _PUBLIC_PEM_RE = re.compile(
     r"-----BEGIN (?:(?:TRUSTED |NEW )?CERTIFICATE(?: REQUEST)?|(?:RSA |PGP )?PUBLIC KEY(?: BLOCK)?|X509 CRL)-----"
     r"[A-Za-z0-9+/=\s\\]*")
+# The entropy tokenizer splits on dots. Match the host immediately before
+# the candidate and the complete remaining public path, never an entire URL.
+_ADVISORY_HOST = re.compile(r"(?:^|[\s(<,\"':])(?:https://)?(?:api\.)?github\.\Z")
+_ADVISORY_PATH = re.compile(
+    r"com/(?:[A-Za-z0-9_-]{1,23}/[A-Za-z0-9_-]{1,23}/security/)?"
+    r"advisories/GHSA-[23456789cfghjmpqrvwx]{4}(?:-[23456789cfghjmpqrvwx]{4}){2}")
+_LICENSE_BADGE = re.compile(
+    r"io/badge/[Ll]icense-(?:MIT|ISC|BSD-[23]-Clause|Unlicense)-[0-9a-fA-F]{6}")
 
 
 def _is_harmless_token(text: str, start: int, token: str) -> bool:
     """True for long tokens that look random but are identifiers, hashes or embedded data."""
+    if _ADVISORY_PATH.fullmatch(token) and _ADVISORY_HOST.search(text[max(0, start - 40):start]):
+        return True
+    if _LICENSE_BADGE.fullmatch(token) and text.endswith("https://img.shields.", 0, start):
+        return True
     if _HEX_RE.fullmatch(token) or _DIGEST_RE.match(token):
         return True
     if _decode_base64(token[:_MAX_DECODE]):    # readable text, whose content is scanned separately
