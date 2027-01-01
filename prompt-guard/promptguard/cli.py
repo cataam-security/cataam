@@ -39,6 +39,9 @@ def cmd_scan(args):
     res = eng.inspect(_read_stdin(), surface=args.surface,
                       destination=args.destination)
 
+    if args.output:
+        write_event(res.event, args.output)
+
     if args.report == "json":
         report = {
             "clean": res.clean,
@@ -60,9 +63,6 @@ def cmd_scan(args):
         }
         print(json.dumps(report, indent=2))
 
-        if args.output:
-            write_event(res.event, args.output)
-
         return 0 if res.clean else 1
 
     if res.clean:
@@ -74,7 +74,6 @@ def cmd_scan(args):
         err(f"  [{f.severity}] {f.label}: {f.redacted_preview()}")
 
     if args.output:
-        write_event(res.event, args.output)
         err(f"evidence -> {args.output}")
 
     return 1

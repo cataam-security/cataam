@@ -211,7 +211,9 @@ echo "My AWS key is AKIAIOSFODNN7EXAMPLE" | python -m promptguard.cli scan --rep
 The findings array is empty for clean prompts.
 Raw secrets are not included in the JSON report.
 
-The default text report remains unchanged.
+The default text report remains unchanged. With either report format,
+`scan --output evidence.jsonl` appends one audit event per scan, including
+clean prompts with `finding_count` equal to zero.
 
 ### Exit codes
 
