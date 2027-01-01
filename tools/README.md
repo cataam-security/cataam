@@ -25,6 +25,14 @@ Practical security scripts that produce audit-ready evidence. Each tool maps its
 
 ---
 
+## CVE index maintenance
+
+From the repository root, `python3 tools/gen_cve_index.py` refreshes the table in
+`cve-lab/README.md`. It copies the reported score and severity from each entry.
+If a cell contains only a vector such as `CVSS:3.1/AV:N`, the version does not
+supply a score. Run `python3 -m unittest tools.tests.test_gen_cve_index` to
+check the parser without rewriting the index.
+
 ## Installation
 
 ```bash
