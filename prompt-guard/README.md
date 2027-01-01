@@ -141,6 +141,34 @@ Prompt Guard validates national identifiers with their published structure and c
 
 ---
 
+## Benchmark false alarms on local text
+
+From `prompt-guard`, point the benchmark at a local file or folder. For example,
+run the first command, review the CSV locally, then run the second command.
+
+```bash
+python -B tests/bench_false_alarms.py ../knowledge --export review.csv
+python -B tests/bench_false_alarms.py ../knowledge --reviews review.csv
+```
+
+The CSV lists file locations, rule IDs and labels. Inspect each finding locally.
+Set `label` to `fp` for a harmless match or `tp` for an intended detection.
+Leave uncertain cases `pending`. The export omits matched text, but paths
+can be sensitive. Keep reviews outside version control. A new export requires
+a new filename. Changing the relative path, file contents, rule ID or span
+invalidates a previous decision.
+
+Each rate is the rule's count multiplied by 100,000 and divided by the total
+bytes scanned, including files with no matches. The FP rate stays pending
+until the rule has been fully reviewed. Use the same corpus and line endings
+for each run. The [synthetic dev scorer](./challenge/) checks recall separately.
+
+Folder scans select common source, Markdown, configuration and text extensions
+listed in `TEXT_SUFFIXES`. The benchmark skips symbolic links, common dependency
+and Git directories, non-UTF-8 or NUL-containing files, and files over 1,000,000
+bytes. For public comparisons, record the project revision and review criteria.
+Never include third-party files or raw credentials in a contribution.
+
 ## Contributing — detection rules are the flywheel
 
 The highest-leverage contribution is **detection rules**. Add a pattern to [`promptguard/rules.json`](./promptguard/rules.json) — no code changes needed — and a test case. New secret formats, regional PII, and framework-mapping refinements are all welcome. See [ARCHITECTURE.md → Rule packs](./ARCHITECTURE.md#rule-packs) and the repo [CONTRIBUTING.md](../CONTRIBUTING.md).
